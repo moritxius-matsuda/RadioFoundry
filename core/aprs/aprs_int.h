@@ -49,6 +49,11 @@ typedef struct {
 	uint16_t q_used;
 	uint8_t qn;
 	uint8_t taken;		// frames in the transmission under way
+#if CONFIG_PACKET
+	bool pk_taken;		// ... and they are packet frames (packet.h), on the channel in use
+	bool pk_narrow;
+	uint32_t pk_rx_hz, pk_tx_hz;
+#endif
 	uint32_t rf_next_ms;	// no transmission before
 	uint8_t tones[TONES_BYTES];
 	struct {

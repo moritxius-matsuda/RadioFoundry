@@ -24,8 +24,8 @@ jobs:
         run: tools/checkout-submodules.sh
       - name: Host tests (K5 SMS, APRS, radio core with APRS)
         run: |
-          make -C tests/host -j4 k5smsTest pagerTest aprsTest aprsRadioTest radioCoreTestAprs settingsTest
-          cd tests/host && ./k5smsTest && ./pagerTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs && ./settingsTest
+          make -C tests/host -j4 k5smsTest pagerTest ax25linkTest aprsTest aprsRadioTest radioCoreTestAprs settingsTest
+          cd tests/host && ./k5smsTest && ./pagerTest && ./ax25linkTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs && ./settingsTest
       - name: mallu screens (the K5 front end in the simulator)
         run: |
           make -C tests/host -j4 malluSim

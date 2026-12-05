@@ -165,6 +165,8 @@ typedef struct {
 	bool can_rf;		// an FM APRS transmission could start now (nothing else on the air, no PTT, no scan ...)
 	bool fm_rx;		// receiving FM (the receive path's audio is worth demodulating)
 	uint32_t rx_hz;		// on this frequency: APRS receive runs only on the APRS frequency
+	uint32_t tx_hz;		// the channel's transmit frequency (packet radio sends there, packet.h)
+	bool narrow;		// the channel is 12.5 kHz
 	bool on_dmr;		// the channel is DMR with the call stack running (digital positions can go out)
 	uint32_t own_dmr_id;
 } aprs_radio_t;
@@ -181,7 +183,8 @@ void aprs_reload(void);
 
 // RF job for the radio core
 typedef struct {
-	uint32_t hz;
+	uint32_t hz;		// listen here before keying
+	uint32_t tx_hz;		// and send here
 	bool narrow;
 	uint8_t level;
 	const uint8_t *tones;

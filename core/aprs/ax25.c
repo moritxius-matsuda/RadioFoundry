@@ -97,10 +97,16 @@ static void put_addr(uint8_t *p, const ax25_addr_t *a, bool last)
 	p[6] = (uint8_t)(0x60u | (a->h ? 0x80u : 0u) | ((a->ssid & 0x0Fu) << 1) | (last ? 1u : 0u));
 }
 
+bool ax25_has_pid(uint8_t control)
+{
+	return (control & 1u) == 0 || (control & 0xEFu) == AX25_CONTROL_UI;	// I and UI frames
+}
+
 size_t ax25_encode(const ax25_frame_t *f, uint8_t *out, size_t max)
 {
 	size_t naddr = 2u + f->ndigi;
-	size_t n = naddr * AX25_ADDR_BYTES + 2u + f->info_len;
+	const bool pid = ax25_has_pid(f->control);
+	size_t n = naddr * AX25_ADDR_BYTES + (pid ? 2u : 1u) + f->info_len;
 	if (f->ndigi > AX25_MAX_DIGIS || f->info_len > AX25_INFO_MAX || n > max) {
 		return 0;
 	}
@@ -111,7 +117,9 @@ size_t ax25_encode(const ax25_frame_t *f, uint8_t *out, size_t max)
 	}
 	size_t k = naddr * AX25_ADDR_BYTES;
 	out[k++] = f->control;
-	out[k++] = f->pid;
+	if (pid) {
+		out[k++] = f->pid;
+	}
 	if (f->info_len != 0) {
 		memcpy(out + k, f->info, f->info_len);
 	}
@@ -171,10 +179,18 @@ bool ax25_decode(const uint8_t *buf, size_t n, ax25_frame_t *f)
 	}
 	f->ndigi = (uint8_t)(naddr - 2u);
 	size_t k = naddr * AX25_ADDR_BYTES;
-	if (k + 2u > n) {
+	if (k + 1u > n) {
 		return false;
 	}
 	f->control = buf[k];
+	if (!ax25_has_pid(f->control)) {	// supervisory and unnumbered frames other than UI: no PID
+		f->info = buf + k + 1u;
+		f->info_len = (uint16_t)(n - k - 1u);
+		return f->info_len <= AX25_INFO_MAX;
+	}
+	if (k + 2u > n) {
+		return false;
+	}
 	f->pid = buf[k + 1u];
 	f->info = buf + k + 2u;
 	f->info_len = (uint16_t)(n - k - 2u);

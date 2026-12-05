@@ -246,7 +246,8 @@ TESTS   += aprsTest
 NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
 POSLIB  := $(CORE)/position/position.c $(NMEALIB)
 APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
-           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5fsk.c $(CORE)/aprs/pager.c
+           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5fsk.c $(CORE)/aprs/pager.c \
+           $(CORE)/aprs/ax25link.c
 
 aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
 	$(CC) $(CFLAGS) -o $@ aprsTest.c $(APRSLIB) $(NMEALIB) -lm
@@ -256,6 +257,12 @@ TESTS   += k5smsTest
 
 k5smsTest: k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5sms.h $(CORE)/aprs/k5fsk.c $(CORE)/aprs/k5fsk.h
 	$(CC) $(CFLAGS) -o $@ k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5fsk.c -lm
+
+# AX.25 connected mode: two stations over a lossy loop
+TESTS   += ax25linkTest
+
+ax25linkTest: ax25linkTest.c $(CORE)/aprs/ax25.c $(CORE)/aprs/ax25link.c $(CORE)/aprs/ax25.h $(CORE)/aprs/ax25link.h
+	$(CC) $(CFLAGS) -o $@ ax25linkTest.c $(CORE)/aprs/ax25.c $(CORE)/aprs/ax25link.c
 
 # POCSAG pages and the CTCSS finder on synthesized receive audio
 TESTS   += pagerTest
@@ -304,6 +311,7 @@ run: $(TESTS)
 	./aprsTest
 	./k5smsTest
 	./pagerTest
+	./ax25linkTest
 	$(PYTHON) satelliteTleTest.py
 ifneq ($(TSHARK),)
 	@# Independent check of the frames the gateway sent: no malformed packets or bad checksums
@@ -408,7 +416,7 @@ radioCoreTestP25Nxdn: $(RCP25NX) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE
 
 # The same with APRS: what the data service hears goes into the station list (a DMR APRS position, docs/spec/aprs.md 8.2)
 TESTS   += radioCoreTestAprs
-RCAPRS  := $(RCORE) $(CORE)/aprs/aprs.c $(CORE)/aprs/aprs_ax25.c $(CORE)/aprs/aprs_dmr.c $(CORE)/aprs/aprs_host.c $(APRSLIB) \
+RCAPRS  := $(RCORE) $(CORE)/aprs/aprs.c $(CORE)/aprs/aprs_ax25.c $(CORE)/aprs/packet.c $(CORE)/aprs/aprs_dmr.c $(CORE)/aprs/aprs_host.c $(APRSLIB) \
            $(CORE)/usbaudio/audio_mux.c $(CORE)/usbaudio/pcm_slip.c $(CORE)/ui/ui_svc_aprs.c
 radioCoreTestAprs: $(RCAPRS) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/dmr/call/*.h) $(CORE)/dmr/dmrDataService.h \
                    $(CORE)/ui/ui_svc.h $(wildcard $(CORE)/aprs/*.h)
@@ -474,7 +482,7 @@ FMONLY  := -DCONFIG_DMR=0 -DCONFIG_DMR_PRIVACY=0 -DCONFIG_DMR_TALKER_ALIAS=0 -DC
 APRSRT  := aprsRadioTest.c $(CORE)/radio/radio_sm.c $(CORE)/codeplug/codeplug_keys.c $(CORE)/radio/tones.c $(CORE)/radio/tx_limit.c $(CORE)/radio/scan.c $(CORE)/radio/beep.c $(CORE)/radio/spk_aux.c $(CORE)/radio/sigtone.c \
            $(CORE)/radio/vibe.c $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_shift.c $(CORE)/codeplug/zone_settle.c \
            $(CORE)/radio/battery.c $(CORE)/radio/morse.c $(CORE)/settings/settings.c $(CORE)/storage/storage.c \
-           $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c $(CORE)/aprs/aprs.c $(CORE)/aprs/aprs_ax25.c $(CORE)/aprs/aprs_dmr.c $(CORE)/aprs/aprs_host.c $(APRSLIB) \
+           $(CORE)/radio/radio_am.c $(CORE)/radio/radio_bcast.c $(CORE)/aprs/aprs.c $(CORE)/aprs/aprs_ax25.c $(CORE)/aprs/packet.c $(CORE)/aprs/aprs_dmr.c $(CORE)/aprs/aprs_host.c $(APRSLIB) \
            $(CORE)/usbaudio/audio_mux.c $(CORE)/usbaudio/pcm_slip.c $(CORE)/ui/ui_svc_aprs.c \
            $(POSLIB) $(CORE)/ui/ui_svc_position.c
 

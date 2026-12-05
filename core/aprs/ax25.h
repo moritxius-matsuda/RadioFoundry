@@ -44,9 +44,12 @@ bool ax25_addr_parse(const char *s, size_t n, ax25_addr_t *a);
 size_t ax25_addr_format(const ax25_addr_t *a, bool star, char *out);
 bool ax25_addr_equal(const ax25_addr_t *a, const ax25_addr_t *b);	// call and SSID
 
-// A UI frame to bytes (no FCS). Returns the length, 0 if it doesn't fit max
+// The control field is followed by a PID (I and UI frames; supervisory and other unnumbered frames have none)
+bool ax25_has_pid(uint8_t control);
+// A frame to bytes (no FCS), the PID only where the control field has one. Returns the length, 0 if it doesn't fit max
 size_t ax25_encode(const ax25_frame_t *f, uint8_t *out, size_t max);
-// Bytes (no FCS) to a frame; info points into buf. False for anything but a well formed frame with 2..10 addresses
+// Bytes (no FCS) to a frame; info points into buf (pid 0 where the frame has none). False for anything but a well
+// formed frame with 2..10 addresses
 bool ax25_decode(const uint8_t *buf, size_t n, ax25_frame_t *f);
 
 // TNC2 monitor text: "SRC>DST,DIGI1,DIGI2*:info" (the last repeated digipeater carries the '*'). NUL terminated;

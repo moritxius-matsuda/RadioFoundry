@@ -340,6 +340,10 @@
 #ifndef CONFIG_APRS_RX
 #define CONFIG_APRS_RX			CONFIG_APRS_AFSK
 #endif
+// Packet radio on the channel in use: AX.25 connected mode for a terminal and a host program (core/aprs/packet.h)
+#ifndef CONFIG_PACKET
+#define CONFIG_PACKET			CONFIG_APRS_RX
+#endif
 #ifndef CONFIG_APRS_IGATE
 #define CONFIG_APRS_IGATE		(CONFIG_APRS_RX && CONFIG_HOSTLINK)
 #endif

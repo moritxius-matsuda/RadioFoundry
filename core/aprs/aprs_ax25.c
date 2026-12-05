@@ -17,6 +17,7 @@
 #include "aprs/k5sms.h"
 #include "aprs/pager.h"
 #endif
+#include "aprs/packet.h"
 #include "settings/settings.h"
 
 #define TAIL_FLAGS	3
@@ -643,6 +644,9 @@ void aprs_ax25_init(uint32_t now_ms)
 #if CONFIG_APRS_RX
 	k5sms_init(k5_inbox);
 #endif
+#if CONFIG_PACKET
+	packet_init();
+#endif
 }
 
 void aprs_ax25_poll(uint32_t now_ms)
@@ -939,10 +943,21 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
 {
 	ax25_frame_t f;
 	aprs_parsed_t p;
-	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
+	bool ok = ax25_decode(frame, n, &f);
+	const bool ui = ok && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
 	LOCK();
 	aprs_s.now = now_ms;
-	if (!ok) {
+#if CONFIG_PACKET
+	if (ok && !ui) {	// connected mode: the host's program and our own link
+		aprs_s.v.rx_frames++;
+		host_emit(KISS_CMD_DATA, frame, n);
+		packet_rx_frame(&f, now_ms);
+		aprs_changed();
+		UNLOCK();
+		return;
+	}
+#endif
+	if (!ui) {
 		aprs_s.v.rx_bad++;
 		UNLOCK();
 		return;
@@ -1055,7 +1070,19 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 	bool want_k5 = aprs_s.cfg.k5sms && r->fm_rx && (own || rx_by_stream());
 	// POCSAG pages and the CTCSS finder (pager.h) on the same audio
 	bool want_pager = pager_wanted() && r->fm_rx && (own || rx_by_stream());
-	bool want = want_aprs || want_k5 || want_pager;
+	bool want_pkt = false;
+#if CONFIG_PACKET
+	// packet radio on the channel in use (packet.h)
+	LOCK();
+	packet_tick(&aprs_s.me, aprs_s.me_ok, now_ms);
+	aprs_s.pk_tx_hz = r->tx_hz != 0 ? r->tx_hz : r->rx_hz;
+	aprs_s.pk_rx_hz = r->rx_hz;
+	aprs_s.pk_narrow = r->narrow;
+	want_pkt = packet_listen() && r->fm_rx && r->rx_hz != 0 && (own || rx_by_stream());
+	UNLOCK();
+#endif
+	bool want_afsk = want_aprs || want_pkt;
+	bool want = want_afsk || want_k5 || want_pager;
 	k5sms_set_opts(aprs_s.cfg.k5_flags);
 	k5sms_tick(aprs_s.me_ok ? aprs_s.me.call : "", now_ms);
 	// The wait only after a refusal: an old rx_retry_ms compared 24.8 days later would read as in the future
@@ -1088,7 +1115,7 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 		int16_t buf[64];	// 8 ms at 8 kHz; the mux's audio is read in place
 		uint16_t k;
 		while ((k = h->rx_read(buf, (uint16_t)(sizeof(buf) / sizeof(buf[0])))) != 0) {
-			if (want_aprs) {
+			if (want_afsk) {
 				aprs_rx_audio(buf, k, now_ms);
 			}
 			k5sms_rx_audio(buf, k, now_ms);
@@ -1101,7 +1128,7 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 		uint32_t k;
 		while ((k = audio_mux_aprs_peek(&pcm)) != 0) {
 			k = k < RX_SPAN ? k : RX_SPAN;	// the writer gets the space back a span at a time, as before
-			if (want_aprs) {
+			if (want_afsk) {
 				aprs_rx_audio(pcm, k, now_ms);
 			}
 			k5sms_rx_audio(pcm, k, now_ms);
@@ -1144,18 +1171,85 @@ bool aprs_rx_listening(void)
 #endif
 }
 
+#if CONFIG_PACKET
+// Packet frames go out on the channel in use: in an amateur band we may send in, with a callsign
+static uint8_t pk_block(void)
+{
+	if (!aprs_s.me_ok) {
+		return APRS_NO_CALL;
+	}
+	if (!aprs_amateur_hz(aprs_s.pk_tx_hz) || !band_tx(aprs_s.pk_tx_hz)) {
+		return APRS_NOT_AMATEUR;
+	}
+	if (board.afsk == NULL || board.afsk->tx_start == NULL) {
+		return APRS_NO_AFSK;
+	}
+	return APRS_OK;
+}
+
+#endif
+
 bool aprs_rf_pending(void)
 {
 	LOCK();
 	bool p = aprs_s.qn > 0 && aprs_s.taken == 0 && aprs_s.block == APRS_OK && (int32_t)(aprs_s.now - aprs_s.rf_next_ms) >= 0;
+#if CONFIG_PACKET
+	p = p || (aprs_s.taken == 0 && packet_rf_ready() && pk_block() == APRS_OK);
+#endif
 	UNLOCK();
 	return p;
 }
+
+#if CONFIG_PACKET
+// As many packet frames as fit into one transmission (lock held)
+static bool pk_take(aprs_rf_job_t *job)
+{
+	uint16_t flags = hdlc_flags_for_ms((uint16_t)(aprs_s.cfg.txdelay * 10u), AFSK_BAUD, MIN_FLAGS);
+	hdlc_enc_t e;
+	uint8_t n = 0;
+	hdlc_enc_init(&e, aprs_s.tones, sizeof(aprs_s.tones));
+	bool ok = hdlc_enc_flags(&e, flags);
+	while (ok && n < packet_rf_count()) {
+		hdlc_enc_t keep = e;
+		uint16_t len;
+		const uint8_t *f = packet_rf_frame(n, &len);
+		if (!hdlc_enc_frame(&e, f, len) || !hdlc_enc_flags(&e, TAIL_FLAGS)) {
+			e = keep;
+			break;
+		}
+		e.nbits -= 8u * (TAIL_FLAGS - 1u);
+		n++;
+	}
+	if (n == 0) {
+		packet_rf_drop(1);	// can't fit at all
+		return false;
+	}
+	hdlc_enc_flags(&e, TAIL_FLAGS - 1u);
+	aprs_s.taken = n;
+	aprs_s.pk_taken = true;
+	job->hz = aprs_s.pk_rx_hz;
+	job->tx_hz = aprs_s.pk_tx_hz;
+	job->narrow = aprs_s.pk_narrow;
+	job->level = aprs_s.cfg.level;
+	job->tones = aprs_s.tones;
+	job->nbits = (uint16_t)e.nbits;
+	aprs_s.v.rf_active = true;
+	aprs_changed();
+	return true;
+}
+#endif
 
 bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
 {
 	LOCK();
 	aprs_s.now = now_ms;
+#if CONFIG_PACKET
+	if (aprs_s.taken == 0 && packet_rf_ready() && pk_block() == APRS_OK) {
+		bool ok = pk_take(job);
+		UNLOCK();
+		return ok;
+	}
+#endif
 	if (aprs_s.qn == 0 || aprs_s.block != APRS_OK || aprs_s.taken != 0) {
 		UNLOCK();
 		return false;
@@ -1196,6 +1290,7 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
 	hdlc_enc_flags(&e, TAIL_FLAGS - 1u);	// room checked above
 	aprs_s.taken = n;
 	job->hz = aprs_cfg_freq(&aprs_s.cfg);
+	job->tx_hz = job->hz;
 	job->narrow = aprs_s.cfg.narrow;
 	job->level = aprs_s.cfg.level;
 	job->tones = aprs_s.tones;
@@ -1210,6 +1305,17 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
 {
 	LOCK();
 	aprs_s.now = now_ms;
+#if CONFIG_PACKET
+	if (aprs_s.pk_taken) {	// sent or not: AX.25 repeats what was not acknowledged
+		packet_rf_drop(aprs_s.taken);
+		aprs_s.pk_taken = false;
+		aprs_s.taken = 0;
+		aprs_s.v.rf_active = false;
+		aprs_changed();
+		UNLOCK();
+		return;
+	}
+#endif
 	if (r == APRS_RF_SENT) {
 		queue_drop(aprs_s.taken);
 		aprs_s.v.rf_sent++;
@@ -1441,6 +1547,20 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
 {
 	ax25_frame_t f;
 	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI;
+#if CONFIG_PACKET
+	if (!ok && ax25_decode(frame, n, &f)) {
+		// connected mode from the host's program: out on the channel in use, from our callsign only
+		LOCK();
+		aprs_s.v.host_in++;
+		ok = aprs_s.cfg.kiss && aprs_s.me_ok && strcmp(f.src.call, aprs_s.me.call) == 0 &&
+		     packet_host_frame(frame, n, now_ms);
+		if (!ok) {
+			aprs_s.v.host_dropped++;
+		}
+		UNLOCK();
+		return ok;
+	}
+#endif
 	LOCK();
 	aprs_s.v.host_in++;
 	// Station identification: the source must be our callsign (any SSID); the APRS rules (amateur frequency,
