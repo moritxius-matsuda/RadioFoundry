@@ -6,6 +6,7 @@
 #include <string.h>
 #include "config.h"
 #include "aprs/k5sms.h"
+#include "aprs/k5fsk.h"
 
 #if CONFIG_APRS_RX
 
@@ -242,6 +243,8 @@ static struct {
 	k5sms_dtmf_t dtmf;
 	uint8_t nib[K5SMS_DIGITS_MAX];
 	uint16_t nn;
+	k5fsk_rx_t fsk;
+	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: the setting, then what we last heard
 	struct {
 		uint8_t id;
 		char from[K5SMS_CALL_LEN + 1];
@@ -253,10 +256,13 @@ void k5sms_init(k5sms_inbox_fn inbox)
 {
 	memset(&k, 0, sizeof(k));
 	k.inbox = inbox;
+	k.v.fsk_variant = K5SMS_FSK_NONE;
 }
 
 void k5sms_set_opts(uint8_t opts)
 {
+	if ((opts & K5SMS_OPT_FSKORDER) != (k.opts & K5SMS_OPT_FSKORDER) || k.v.fsk_variant == K5SMS_FSK_NONE)
+		k.fsk_order = (uint8_t)((opts & K5SMS_OPT_FSKORDER) >> 6);
 	k.opts = opts;
 }
 
@@ -633,9 +639,29 @@ static void on_digit(int nibble, void *ctx)
 		k.nn = 0;	// longer than any packet: noise
 }
 
+// A frame from the FSK receiver: a packet when the magic and CRC agree. The byte and bit order it came in is the one
+// the sender's chip uses, so ours follows it (the polarity of what we hear says nothing about how we deviate)
+static void on_fsk(const uint8_t *p, uint8_t variant, void *ctx)
+{
+	uint32_t now_ms = *(const uint32_t *)ctx;
+	uint16_t crc = (uint16_t)(p[70] | p[71] << 8);
+	if (p[0] != (K5SMS_MAGIC & 0xFFu) || p[1] != (K5SMS_MAGIC >> 8))
+		return;		// a false sync in noise: not counted
+	k.v.rx_packets++;
+	if (k5sms_crc(p, K5SMS_DATA) != crc) {
+		k.v.rx_bad++;
+		return;
+	}
+	k.v.rx_fsk++;
+	k.fsk_order = (uint8_t)(variant & (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));
+	k.v.fsk_variant = variant;
+	packet_in(p, now_ms);
+}
+
 void k5sms_rx_start(uint32_t rate_hz)
 {
 	k5sms_dtmf_init(&k.dtmf, rate_hz);
+	k5fsk_rx_init(&k.fsk, rate_hz);
 	k.nn = 0;
 	k.rx_on = true;
 }
@@ -645,6 +671,7 @@ void k5sms_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
 	if (!k.rx_on)
 		return;
 	k5sms_dtmf_feed(&k.dtmf, s, n, on_digit, NULL);
+	k5fsk_rx_feed(&k.fsk, s, n, on_fsk, &now_ms);
 	if (k.nn != 0 && k.dtmf.quiet >= k.dtmf.rate / (1000u / K5SMS_END_MS))
 		end_packet(now_ms);
 }
@@ -663,11 +690,11 @@ bool k5sms_tx_pending(uint32_t now_ms)
 	       (k.out_active && !k.wait_ack && (int32_t)(now_ms - k.next_ms) >= 0);
 }
 
-size_t k5sms_tx_take(char *out, uint32_t now_ms)
+// The packet that goes out now into p
+static bool take_packet(uint8_t *p, uint32_t now_ms)
 {
 	if (!k5sms_tx_pending(now_ms))
-		return 0;
-	uint8_t p[K5SMS_PACKET];
+		return false;
 	if (k.ack_active && (int32_t)(now_ms - k.ack_at) >= 0) {
 		uint8_t mask[4] = { (uint8_t)k.net_got, (uint8_t)(k.net_got >> 8), (uint8_t)(k.net_got >> 16),
 				    (uint8_t)(k.net_got >> 24) };
@@ -676,11 +703,38 @@ size_t k5sms_tx_take(char *out, uint32_t now_ms)
 		k.ack_active = false;
 		k.sending = 2;
 	} else {
-		k5sms_build(p, k.out_type, k.out_id, k.out_to, k.out_from[0] != '\0' ? k.out_from : k.me, k.out_text,
+		k5sms_build(p, k.out_type, k.out_id, k.out_to, k.out_from[0] != ' ' ? k.out_from : k.me, k.out_text,
 			    k.out_len);
 		k.sending = 1;
 	}
+	return true;
+}
+
+size_t k5sms_tx_take(char *out, uint32_t now_ms)
+{
+	uint8_t p[K5SMS_PACKET];
+	if (!take_packet(p, now_ms))
+		return 0;
 	return k5sms_digits(p, out);
+}
+
+bool k5sms_fsk(void)
+{
+	return (k.opts & K5SMS_OPT_FSK) != 0;
+}
+
+uint8_t k5sms_fsk_variant(void)
+{
+	return (uint8_t)(k.fsk_order | ((k.opts & K5SMS_OPT_FSKINV) != 0 ? K5FSK_V_INVERT : 0u));
+}
+
+size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms)
+{
+	uint8_t p[K5SMS_PACKET];
+	if (!take_packet(p, now_ms))
+		return 0;
+	k5fsk_frame(p, k5sms_fsk_variant(), frame);
+	return K5FSK_CHIPS;
 }
 
 void k5sms_tx_done(bool sent, uint32_t now_ms)

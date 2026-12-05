@@ -1419,7 +1419,7 @@ static void visit_tick(void)
 typedef enum {
 	I_MODE, I_POWER, I_SQL, I_BW, I_STEP, I_TOT, I_MIC, I_RXTONE, I_TXTONE,
 	I_CC, I_TS, I_HEARALL, I_MYID, I_PROFILE, I_MSGFMT, I_PERMIT, I_REPLY,
-	I_K5RX, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA,
+	I_K5RX, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA, I_K5MODE, I_FSKINV, I_FSKORDER,
 	I_PAGER, I_RIC1, I_RIC2,
 	I_BEACON, I_APRSRX, I_SSID, I_SENDNOW,
 	I_BRIGHT, I_LIGHT,
@@ -1432,7 +1432,7 @@ typedef enum {
 static const char *const ITEM_NAMES[I_COUNT] = {
 	"Mode", "TX power", "Squelch", "Bandwidth", "VFO step", "TX timeout", "Mic gain", "RX tone", "TX tone",
 	"Color code", "Timeslot", "Hear all", "My ID", "ID profile", "SMS format", "TX permit", "Reply win",
-	"K5 receive", "K5 speed", "Digipeater", "For others", "Call via",
+	"K5 receive", "K5 speed", "Digipeater", "For others", "Call via", "K5 mode", "FSK invert", "FSK order",
 	"Pager", "RIC 1", "RIC 2",
 	"Beacon", "APRS RX", "SSID", "Send now",
 	"Brightness", "Light off",
@@ -1451,7 +1451,7 @@ static const group_t GROUPS[] = {
 	{ "Radio", 9, { I_MODE, I_POWER, I_SQL, I_BW, I_STEP, I_TOT, I_MIC, I_RXTONE, I_TXTONE } },
 	{ "DMR", 8, { I_CC, I_TS, I_HEARALL, I_MYID, I_PROFILE, I_MSGFMT, I_PERMIT, I_REPLY } },
 #if CONFIG_APRS
-	{ "SMS", 5, { I_K5RX, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA } },
+	{ "SMS", 8, { I_K5RX, I_K5MODE, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA, I_FSKINV, I_FSKORDER } },
 	{ "APRS", 4, { I_BEACON, I_APRSRX, I_SSID, I_SENDNOW } },
 #endif
 #if CONFIG_APRS_RX
@@ -1557,6 +1557,9 @@ static void item_value(uint8_t it, char *out, size_t n)
 	case I_K5SPEED: snprintf(out, n, "%s", N_SPEED[(a.k5_flags & K5SMS_OPT_SPEED) % 3u]); break;
 	case I_K5DIGI: snprintf(out, n, "%s", on_off(a.k5_flags & K5SMS_OPT_DIGI)); break;
 	case I_K5OTHERS: snprintf(out, n, "%s", on_off(a.k5_flags & K5SMS_OPT_OTHERS)); break;
+	case I_K5MODE: snprintf(out, n, "%s", (a.k5_flags & K5SMS_OPT_FSK) ? "FSK" : "DTMF"); break;
+	case I_FSKINV: snprintf(out, n, "%s", on_off(a.k5_flags & K5SMS_OPT_FSKINV)); break;
+	case I_FSKORDER: snprintf(out, n, "%u", (unsigned)((a.k5_flags & K5SMS_OPT_FSKORDER) >> 6) + 1u); break;
 	case I_VIA: snprintf(out, n, "%s", via_aprs ? "APRS" : "K5 SMS"); break;
 	case I_BEACON: snprintf(out, n, "%s", on_off(a.tx_on)); break;
 	case I_APRSRX: snprintf(out, n, "%s", on_off(a.rx_on)); break;
@@ -1644,6 +1647,13 @@ static void item_change(uint8_t it, int dir)
 	}
 	case I_K5DIGI: a.k5_flags ^= K5SMS_OPT_DIGI; break;
 	case I_K5OTHERS: a.k5_flags ^= K5SMS_OPT_OTHERS; break;
+	case I_K5MODE: a.k5_flags ^= K5SMS_OPT_FSK; break;
+	case I_FSKINV: a.k5_flags ^= K5SMS_OPT_FSKINV; break;
+	case I_FSKORDER: {
+		uint8_t o = (uint8_t)((((a.k5_flags & K5SMS_OPT_FSKORDER) >> 6) + 4u + (unsigned)(dir > 0 ? 1 : 3)) % 4u);
+		a.k5_flags = (uint8_t)((a.k5_flags & ~K5SMS_OPT_FSKORDER) | (o << 6));
+		break;
+	}
 	case I_VIA: via_aprs = !via_aprs; aprs_changed = false; break;
 	case I_BEACON: a.tx_on = !a.tx_on; break;
 	case I_APRSRX: a.rx_on = !a.rx_on; break;

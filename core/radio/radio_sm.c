@@ -6091,7 +6091,8 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
 }
 
 #if CONFIG_APRS_RX
-// --- K5 SMS (core/aprs/k5sms.h): a packet as DTMF digits on the user's FM channel, with its CTCSS / DCS ---
+// --- K5 SMS (core/aprs/k5sms.h): a packet as DTMF digits or an FSK frame on the user's FM channel, with its CTCSS /
+// DCS ---
 
 enum { K5_OFF, K5_KEYUP, K5_TONE, K5_GAP, K5_TAIL };
 
@@ -6100,7 +6101,7 @@ static void k5_end(radio_sm_t *sm, bool sent, uint32_t now_ms)
 	if (sm->k5_phase == K5_OFF) {
 		return;
 	}
-	if (sm->k5_phase != K5_KEYUP) {
+	if (sm->k5_phase != K5_KEYUP && !sm->k5_fsk) {
 		board.radio->tx_dtmf(0);
 	}
 	board.radio->tx_off();
@@ -6116,14 +6117,17 @@ static void k5_end(radio_sm_t *sm, bool sent, uint32_t now_ms)
 static void k5_start(radio_sm_t *sm, uint32_t now_ms)
 {
 	const channel_t *ch = &sm->view.ch;
-	if (board.radio->tx_dtmf == NULL || ch->mode != RADIO_MODE_FM || tx_check(sm) != TXDENY_NONE) {
+	// FSK where the board can send it, else DTMF
+	bool fsk = k5sms_fsk() && board.radio->tx_fsk != NULL;
+	if ((!fsk && board.radio->tx_dtmf == NULL) || ch->mode != RADIO_MODE_FM || tx_check(sm) != TXDENY_NONE) {
 		return;		// waits: a DMR or receive-only channel sends nothing
 	}
-	size_t n = k5sms_tx_take(sm->k5_digits, now_ms);
+	size_t n = fsk ? k5sms_tx_take_fsk(sm->k5_frame, now_ms) : k5sms_tx_take(sm->k5_digits, now_ms);
 	if (n == 0) {
 		return;
 	}
-	sm->k5_len = (uint8_t)n;
+	sm->k5_fsk = fsk;
+	sm->k5_len = fsk ? 0u : (uint8_t)n;
 	sm->k5_next = 0;
 	sm->k5_phase = K5_KEYUP;
 	sm->k5_ms = now_ms;
@@ -6144,7 +6148,15 @@ static void k5_service(radio_sm_t *sm, uint32_t now_ms)
 	uint32_t dt = now_ms - sm->k5_ms;
 	switch (sm->k5_phase) {
 	case K5_KEYUP:
-		if (dt >= K5SMS_KEYUP_MS) {
+		if (dt >= K5SMS_KEYUP_MS && sm->k5_fsk) {
+			// the whole frame at once (about 1.2 s): the board returns when it is out
+			if (!board.radio->tx_fsk(sm->k5_frame, (uint16_t)K5FSK_CHIPS, (uint16_t)K5FSK_BAUD, K5SMS_FSK_DEV_HZ)) {
+				k5_end(sm, false, now_ms);
+				break;
+			}
+			sm->k5_phase = K5_TAIL;
+			sm->k5_ms = now_ms;
+		} else if (dt >= K5SMS_KEYUP_MS) {
 			sm->k5_phase = K5_GAP;
 			sm->k5_ms = now_ms - k5sms_gap_ms();
 		}

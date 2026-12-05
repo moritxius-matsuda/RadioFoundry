@@ -79,6 +79,7 @@ static struct {
 	uvf_radio_diag_t diag;
 	radio_status_t last_status;	// returned without bus traffic while DMR transmits
 	uint16_t tone_hz;		// FM TX tone in place of the microphone (tx_tone), 0 = none
+	uint32_t fm_tx_hz;		// the FM transmit frequency while keyed (tx_fsk's step size), 0 = none
 	uint16_t saved_59, saved_79;	// AT1846S tone deviation and tone select before the tone
 	uint16_t saved_3a, saved_7a;	// AT1846S voice source (0x3A bits 14:12) and single tone enable before the tone
 	bool asleep;			// rx_sleep(true): receiver off
@@ -1093,6 +1094,7 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tx_to
 	PIN_WRITE(PIN_PA_EN1, true);
 	PIN_WRITE(PIN_PA_BAND, uhf);
 	PIN_WRITE(PIN_PA_EN2, true);
+	r.fm_tx_hz = hz;
 	r.tx_on = true;
 	return true;
 }
@@ -1287,6 +1289,44 @@ static bool tx_dtmf(char digit)
 }
 #endif
 
+// Direct FSK (hal_radio.h tx_fsk): the MOD1 offset (4:0x04, the reference oscillator, 0.16 ppm a step,
+// hardware-dm1701.md 12.4) stepped either side of its value with the microphone input muted (4:0xE0 bit 6). The
+// reference path is DC coupled, so a run of equal chips holds its frequency. Chip edges are timed from the start with
+// hal_micros, so a late SPI write never accumulates. Blocks for the whole frame. Unverified on the bench
+static bool tx_fsk(const uint8_t *chips, uint16_t n, uint16_t baud, uint16_t dev_hz)
+{
+	if (!r.tx_on || r.mode != RADIO_MODE_FM || baud == 0u || r.fm_tx_hz == 0u) {
+		return false;
+	}
+	uint8_t base8, e0;
+	if (!hrc_read(&r.modem, 4, 0x04, &base8) || !hrc_read(&r.modem, 4, 0xE0, &e0)) {
+		return false;
+	}
+	int32_t base = (int8_t)base8;
+	// steps = deviation / (f x 0.16 ppm) = deviation x 6.25e6 / f
+	int32_t steps = (int32_t)(((uint64_t)dev_hz * 6250000u + r.fm_tx_hz / 2u) / r.fm_tx_hz);
+	if (steps < 1) {
+		steps = 1;
+	}
+	int32_t up = base + steps > 127 ? 127 : base + steps;
+	int32_t down = base - steps < -128 ? -128 : base - steps;
+	count(hrc_write(&r.modem, 4, 0xE0, (uint8_t)(e0 & ~0x40u)));	// microphone muted
+	uint32_t t0 = hal_micros();
+	for (uint32_t i = 0; i <= n; i++) {
+		uint32_t at = (uint32_t)(((uint64_t)i * 1000000u) / baud);
+		while ((int32_t)(hal_micros() - t0 - at) < 0) {
+		}
+		if (i == n) {
+			break;		// the last chip has had its time
+		}
+		bool one = ((chips[i >> 3] >> (i & 7u)) & 1u) != 0;
+		(void)hrc_write(&r.modem, 4, 0x04, (uint8_t)(one ? up : down));
+	}
+	count(hrc_write(&r.modem, 4, 0x04, base8));
+	count(hrc_write(&r.modem, 4, 0xE0, e0));
+	return true;
+}
+
 // Morse keying of the FM TX tone (hardware-dm1701.md 5.8): the tone deviation (reg 0x59 bits 15:6) to 0 for key up,
 // back to the tone value for key down. The tone generator stays the voice source and the HR_C6000 microphone input
 // stays muted, so the gaps are silent. Unverified on the bench, like tx_tone
@@ -1390,6 +1430,7 @@ const hal_radio_t uvf_radio = {
 	.tx_tail = tx_tail,
 	.tx_tone_key = tx_tone_key,
 	.rx_sleep_dmr = true,
+	.tx_fsk = tx_fsk,
 #if CONFIG_DTMF
 	.tx_dtmf = tx_dtmf,
 #endif

@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "aprs/k5fsk.h"
+
 #define K5SMS_PACKET		72u
 #define K5SMS_DATA		70u
 #define K5SMS_CALL_LEN		7u
@@ -36,12 +38,17 @@
 #define K5SMS_TRIES		3u
 #define K5SMS_ACK_DELAY_MS	300u
 #define K5SMS_PATH_HEAD		15u	// PATH text: VIA1[7], VIA2[7] (spaces = none), hop (0 = from the writer), then the text
+#define K5SMS_FSK_DEV_HZ	2400u	// FSK deviation either way
 #define K5SMS_NET_PARTS		20u	// the most parts of an Internet answer we take
 
 // Options (Settings > APRS > K5 SMS: settings_t.k5_flags)
 #define K5SMS_OPT_SPEED		0x03u	// DTMF speed: 0 normal 70/60 ms, 1 fast 50/40 ms, 2 slow 100/100 ms
 #define K5SMS_OPT_DIGI		0x04u	// pass PATH packets on that name us as the next digipeater
 #define K5SMS_OPT_OTHERS	0x08u	// show messages for other stations too (">CALL text")
+#define K5SMS_OPT_FSK		0x10u	// send as FSK (k5fsk.h) instead of DTMF; both are always received
+#define K5SMS_OPT_FSKINV	0x20u	// FSK sent with the deviation the other way round
+#define K5SMS_OPT_FSKORDER	0xC0u	// FSK byte / bit order to start with (K5FSK_V_LOWFIRST / LSBFIRST, << 6)
+#define K5SMS_FSK_NONE		0xFFu
 
 enum {
 	K5SMS_MSG = 1, K5SMS_ACK = 2, K5SMS_NET = 3, K5SMS_NAK = 4, K5SMS_NETB = 5, K5SMS_NETBL = 6, K5SMS_NETACK = 7,
@@ -87,6 +94,8 @@ typedef struct {
 	uint8_t tries;
 	char to[K5SMS_CALL_LEN + 1];
 	uint32_t rx_packets, rx_bad, rx_msgs, tx_packets;
+	uint32_t rx_fsk;	// good packets that came as FSK
+	uint8_t fsk_variant;	// the K5FSK_V_* of the last, K5SMS_FSK_NONE = none yet
 } k5sms_view_t;
 
 // A message for us (or ALL) arrived: from, the text (NUL-terminated), to_all. Over digipeaters the text starts with
@@ -116,6 +125,12 @@ void k5sms_rx_stop(void);
 // sends them and reports with k5sms_tx_done
 bool k5sms_tx_pending(uint32_t now_ms);
 size_t k5sms_tx_take(char *out, uint32_t now_ms);
+// The same as an FSK frame (k5fsk.h): K5FSK_FRAME_BYTES into frame, returns the chips (K5FSK_CHIPS) or 0. The core
+// sends it at K5FSK_BAUD and reports with k5sms_tx_done
+size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms);
+// FSK is the form to send in (K5SMS_OPT_FSK); the K5FSK_V_* variant it goes out in
+bool k5sms_fsk(void);
+uint8_t k5sms_fsk_variant(void);
 void k5sms_tx_done(bool sent, uint32_t now_ms);
 
 #endif

@@ -83,6 +83,10 @@ typedef struct {
 	// instead of the microphone until called again; 0 = the microphone again. A new digit replaces the one sounding.
 	// False when the board can't (not in FM TX, not a digit). The core never mixes it with tx_tone
 	bool (*tx_dtmf)(char digit);
+	// Optional: during FM TX, send n chips of direct FSK (chip i in bit i & 7 of chips[i / 8], a 1 deviating up by
+	// dev_hz, a 0 down) at baud chips/s instead of the microphone, and return once they are out (the caller keeps the
+	// carrier up). False when the board can't (not in FM TX)
+	bool (*tx_fsk)(const uint8_t *chips, uint16_t n, uint16_t baud, uint16_t dev_hz);
 	// Optional: the turn-off tail of the TX tone tx() set, at the end of an FM transmission (DCS: the 134.4 Hz tone that
 	// closes the receivers' squelch before the carrier drops). on: start it; false when there is none (no DCS, or the
 	// chip can't), and the core unkeys at once. off: stop it, still keyed. The core keeps the carrier up

@@ -246,7 +246,7 @@ TESTS   += aprsTest
 NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
 POSLIB  := $(CORE)/position/position.c $(NMEALIB)
 APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
-           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/pager.c
+           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5fsk.c $(CORE)/aprs/pager.c
 
 aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
 	$(CC) $(CFLAGS) -o $@ aprsTest.c $(APRSLIB) $(NMEALIB) -lm
@@ -254,8 +254,8 @@ aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
 # K5 SMS over DTMF: packets, the DTMF decoder on synthesized audio, the message / ack exchange
 TESTS   += k5smsTest
 
-k5smsTest: k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5sms.h
-	$(CC) $(CFLAGS) -o $@ k5smsTest.c $(CORE)/aprs/k5sms.c -lm
+k5smsTest: k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5sms.h $(CORE)/aprs/k5fsk.c $(CORE)/aprs/k5fsk.h
+	$(CC) $(CFLAGS) -o $@ k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5fsk.c -lm
 
 # POCSAG pages and the CTCSS finder on synthesized receive audio
 TESTS   += pagerTest

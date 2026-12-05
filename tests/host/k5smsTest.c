@@ -2,12 +2,14 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // Copyright (c) 2026 DF5LC (mallu)
 // K5 SMS over DTMF (core/aprs/k5sms.c): packet layout and CRC, the digit form, the DTMF decoder on synthesized
-// audio (speeds, levels, noise, repeated digits) and the engine's message / ack exchange between two stations
+// audio (speeds, levels, noise, repeated digits) and the engine's message / ack exchange between two stations; the
+// FSK form (core/aprs/k5fsk.c) through a receiver's high-pass and de-emphasis
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "aprs/k5sms.h"
+#include "aprs/k5fsk.h"
 
 static int fails;
 #define CHECK(c)                                                                                                       \
@@ -328,12 +330,184 @@ static void test_mallu(void)
 	k5sms_set_opts(0);
 }
 
+// --- FSK (core/aprs/k5fsk.c) ---
+
+#define FX_HP		1u	// the receiver's sub-audio high-pass: 2nd order at 300 Hz
+#define FX_HP4		2u	// the same twice (4th order)
+#define FX_DEEMPH	4u	// de-emphasis: 1st order low-pass at 300 Hz
+
+// One 2nd-order Butterworth high-pass section (bilinear)
+typedef struct {
+	double b0, b1, b2, a1, a2, x1, x2, y1, y2;
+} biquad_t;
+
+static void hp_init(biquad_t *q, double fc)
+{
+	double w = tan(3.14159265358979 * fc / RATE), k = 1.0 / (1.0 + sqrt(2.0) * w + w * w);
+	memset(q, 0, sizeof(*q));
+	q->b0 = k;
+	q->b1 = -2.0 * k;
+	q->b2 = k;
+	q->a1 = 2.0 * (w * w - 1.0) * k;
+	q->a2 = (1.0 - sqrt(2.0) * w + w * w) * k;
+}
+
+static double hp_run(biquad_t *q, double x)
+{
+	double y = q->b0 * x + q->b1 * q->x1 + q->b2 * q->x2 - q->a1 * q->y1 - q->a2 * q->y2;
+	q->x2 = q->x1;
+	q->x1 = x;
+	q->y2 = q->y1;
+	q->y1 = y;
+	return y;
+}
+
+// A frame (from chip `from` on) as received audio: NRZ at baud, smoothed by the sender (1.5 kHz), through the
+// receiver's filters fx, with noise of noise_amp (relative to the deviation) and a lead and tail of noise only
+static size_t fsk_audio(const uint8_t *frame, unsigned from, double baud, unsigned fx, double noise_amp)
+{
+	biquad_t h1, h2;
+	hp_init(&h1, 300.0);
+	hp_init(&h2, 300.0);
+	double tx = 0, de = 0, a_tx = 1.0 - exp(-2.0 * 3.14159265358979 * 1500.0 / RATE),
+	       a_de = 1.0 - exp(-2.0 * 3.14159265358979 * 300.0 / RATE);
+	size_t n = 0, lead = RATE / 4u, chips = K5FSK_CHIPS - from;
+	size_t len = lead + (size_t)((double)chips * RATE / baud) + RATE / 4u;
+	for (size_t i = 0; i < len && i < sizeof audio / sizeof audio[0]; i++) {
+		double x = 0;
+		if (i >= lead) {
+			size_t c = (size_t)((double)(i - lead) * baud / RATE);
+			if (c < chips) {
+				unsigned at = from + (unsigned)c;
+				x = ((frame[at >> 3] >> (at & 7u)) & 1u) ? 1.0 : -1.0;
+			}
+		}
+		tx += (x - tx) * a_tx;
+		double y = tx;
+		if (fx & (FX_HP | FX_HP4))
+			y = hp_run(&h1, y);
+		if (fx & FX_HP4)
+			y = hp_run(&h2, y);
+		if (fx & FX_DEEMPH) {
+			de += (y - de) * a_de;
+			y = de * 4.0;	// the receiver's gain makes up for it
+		}
+		y += noise_amp * noise();
+		audio[n++] = (int16_t)(y * 6000.0);
+	}
+	return n;
+}
+
+static uint8_t fsk_got[K5FSK_BYTES], fsk_var;
+static int fsk_n;
+static void fsk_packet(const uint8_t *p, uint8_t variant, void *ctx)
+{
+	(void)ctx;
+	memcpy(fsk_got, p, K5FSK_BYTES);
+	fsk_var = variant;
+	fsk_n++;
+}
+
+static k5fsk_rx_t fsk_rx;
+
+// The packet through the air in a variant; true when exactly it came out, in that variant
+static bool fsk_through(const uint8_t *p, uint8_t variant, unsigned from, double baud, unsigned fx, double noise_amp)
+{
+	static uint8_t frame[K5FSK_FRAME_BYTES];
+	k5fsk_frame(p, variant, frame);
+	size_t n = fsk_audio(frame, from, baud, fx, noise_amp);
+	k5fsk_rx_init(&fsk_rx, RATE);
+	fsk_n = 0;
+	for (size_t i = 0; i < n; i += 64)
+		k5fsk_rx_feed(&fsk_rx, &audio[i], n - i < 64 ? n - i : 64, fsk_packet, NULL);
+	return fsk_n == 1 && fsk_var == variant && memcmp(fsk_got, p, K5FSK_BYTES) == 0;
+}
+
+static void test_fsk(void)
+{
+	// Manchester: 1 = chips 1 0, most significant bit first
+	CHECK(k5fsk_manchester(0x00) == 0x5555u && k5fsk_manchester(0xFF) == 0xAAAAu && k5fsk_manchester(0x80) == 0x9555u);
+	uint8_t c[16];
+	k5fsk_word_chips(0x8001u, 0, c);
+	CHECK(c[0] == 1 && c[1] == 0 && c[15] == 1);
+	k5fsk_word_chips(0x8001u, K5FSK_V_LOWFIRST, c);
+	CHECK(c[7] == 1 && c[8] == 1 && c[0] == 0);
+	k5fsk_word_chips(0x8001u, K5FSK_V_LSBFIRST | K5FSK_V_INVERT, c);
+	CHECK(c[7] == 0 && c[8] == 0 && c[15] == 1 && c[0] == 1);
+	// the eight sync patterns are far apart: no variant is taken for another
+	k5fsk_rx_init(&fsk_rx, RATE);
+	int dmin = 32;
+	for (int a = 0; a < 8; a++)
+		for (int b = a + 1; b < 8; b++) {
+			int d = __builtin_popcount(fsk_rx.sync[a] ^ fsk_rx.sync[b]);
+			dmin = d < dmin ? d : dmin;
+		}
+	CHECK(dmin >= 8);
+	printf("fsk: sync distance %d\n", dmin);
+
+	uint8_t p[K5SMS_PACKET];
+	k5sms_build(p, K5SMS_MSG, 0x42, "DF5LC", "OK8LC", "FSK from the K5 73", 18);
+	// every byte / bit order and polarity, clean
+	for (uint8_t v = 0; v < 8u; v++)
+		CHECK(fsk_through(p, v, 0, 1200.0, 0, 0.05));
+	// the receiver's audio path: high-pass and de-emphasis, noise, the handheld's short preamble (7 bytes), a clock
+	// 0.4 % off
+	unsigned short_pre = (K5FSK_PREAMBLE - 7u) * 8u;
+	CHECK(fsk_through(p, 0, 0, 1200.0, FX_HP | FX_DEEMPH, 0.3));
+	CHECK(fsk_through(p, 3, short_pre, 1200.0, FX_HP4 | FX_DEEMPH, 0.3));
+	CHECK(fsk_through(p, 5, short_pre, 1205.0, FX_HP | FX_DEEMPH, 0.3));
+	CHECK(fsk_through(p, 6, short_pre, 1195.0, FX_HP4, 0.4));
+	// noise alone finds nothing
+	k5fsk_rx_init(&fsk_rx, RATE);
+	fsk_n = 0;
+	for (size_t i = 0; i < RATE * 20u; i++)
+		audio[i] = (int16_t)(3000.0 * noise());
+	for (size_t i = 0; i < RATE * 20u; i += 64)
+		k5fsk_rx_feed(&fsk_rx, &audio[i], 64, fsk_packet, NULL);
+	CHECK(fsk_n == 0 || memcmp(fsk_got, "MS", 2) != 0);
+
+	// The engine: a message as FSK reaches the inbox, and the order it came in is the one we send with
+	k5sms_init(inbox);
+	got = 0;
+	k5sms_set_opts(K5SMS_OPT_FSK);
+	k5sms_tick("DF5LC", 1000);
+	k5sms_build(p, K5SMS_MSG, 9, "DF5LC", "OK8LC", "per FSK", 7);
+	static uint8_t frame[K5FSK_FRAME_BYTES];
+	k5fsk_frame(p, K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST | K5FSK_V_INVERT, frame);
+	size_t n = fsk_audio(frame, short_pre, 1200.0, FX_HP | FX_DEEMPH, 0.2);
+	k5sms_rx_start(RATE);
+	for (size_t i = 0; i < n; i += 64)
+		k5sms_rx_audio(&audio[i], n - i < 64 ? n - i : 64, 1000);
+	CHECK(got == 1 && strcmp(got_from, "OK8LC") == 0 && strcmp(got_text, "per FSK") == 0);
+	k5sms_view_t v;
+	k5sms_get_view(&v);
+	CHECK(v.rx_fsk == 1 && v.fsk_variant == 7);
+	CHECK(k5sms_fsk_variant() == (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));	// our polarity is the setting's
+	// the ack goes out as an FSK frame in that order and decodes
+	CHECK(k5sms_tx_pending(2000));
+	CHECK(k5sms_tx_take_fsk(frame, 2000) == K5FSK_CHIPS);
+	k5sms_tx_done(true, 3500);
+	n = fsk_audio(frame, 0, 1200.0, FX_HP, 0.1);
+	k5fsk_rx_init(&fsk_rx, RATE);
+	fsk_n = 0;
+	for (size_t i = 0; i < n; i += 64)
+		k5fsk_rx_feed(&fsk_rx, &audio[i], n - i < 64 ? n - i : 64, fsk_packet, NULL);
+	CHECK(fsk_n == 1 && fsk_var == 3 && fsk_got[2] == K5SMS_ACK && fsk_got[3] == 9 &&
+	      memcmp(&fsk_got[4], "OK8LC  ", 7) == 0);
+	// FSKINV inverts what we send; a new order setting replaces the learned one
+	k5sms_set_opts(K5SMS_OPT_FSK | K5SMS_OPT_FSKINV | (2u << 6));
+	CHECK(k5sms_fsk() && k5sms_fsk_variant() == (K5FSK_V_LSBFIRST | K5FSK_V_INVERT));
+	k5sms_set_opts(0);
+	CHECK(!k5sms_fsk());
+}
+
 int main(void)
 {
 	test_packet();
 	test_decoder();
 	test_engine();
 	test_mallu();
+	test_fsk();
 	printf("%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
 	return fails ? 1 : 0;
 }
