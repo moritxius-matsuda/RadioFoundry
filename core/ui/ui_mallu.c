@@ -38,6 +38,10 @@
 #if CONFIG_APRS_RX
 #include "aprs/pager.h"
 #endif
+#if CONFIG_PACKET
+#include "aprs/ax25link.h"
+#include "aprs/packet.h"
+#endif
 
 #ifndef RFOUNDRY_RELEASE
 #define RFOUNDRY_RELEASE ""
@@ -107,9 +111,9 @@ static void footer(const char *s)
 // --- state ---
 
 typedef enum { S_MAIN, S_LAUNCH, S_MENU, S_SMS, S_LIST, S_READ, S_WRITE, S_CONTACTS, S_ZONES, S_CHANNELS, S_FC,
-	S_PAGER } screen_t;
+	S_PAGER, S_PKT, S_NET } screen_t;
 static const char *const SCREEN_NAMES[] = { "home", "launcher", "settings", "sms", "inbox", "message", "write",
-	"contacts", "zones", "channels", "freq-search", "pager" };
+	"contacts", "zones", "channels", "freq-search", "pager", "packet", "internet" };
 
 static screen_t scr;
 static const radio_view_t *V;
@@ -245,6 +249,8 @@ static const char *ti_mode_name(const textin_t *t)
 {
 	return t->mode == TI_UPPER ? "ABC" : t->mode == TI_LOWER ? "abc" : "123";
 }
+
+static int digit_of(uint8_t act) { return act >= ACT_DIGIT_0 && act <= ACT_DIGIT_9 ? act - ACT_DIGIT_0 : -1; }
 
 // --- main screen ---
 
@@ -504,8 +510,10 @@ static void draw_popup(void)
 
 // --- launcher ---
 
-typedef enum { APP_SMS, APP_SETTINGS, APP_CONTACTS, APP_ZONES, APP_CHANNELS, APP_FC, APP_PAGER, APPS } app_t;
-static const char *const APP_NAMES[APPS] = { "SMS", "SETTINGS", "CONTACTS", "ZONES", "CHANNELS", "FREQ", "PAGER" };
+typedef enum { APP_SMS, APP_SETTINGS, APP_CONTACTS, APP_ZONES, APP_CHANNELS, APP_FC, APP_PAGER, APP_NET, APP_PACKET,
+	APPS } app_t;
+static const char *const APP_NAMES[APPS] = { "SMS", "SETTINGS", "CONTACTS", "ZONES", "CHANNELS", "FREQ", "PAGER",
+	"INTERNET", "PACKET" };
 static uint8_t app_sel;
 
 static void draw_icon(uint8_t app, int x, int y)
@@ -545,6 +553,20 @@ static void draw_icon(uint8_t app, int x, int y)
 		fill(x + 6, y + 15, 3, 3, true);
 		fill(x + 15, y + 15, 3, 3, true);
 		break;
+	case APP_NET:	// a globe: a box with meridians and parallels
+		frame(x + 2, y + 1, 21, 21);
+		frame(x + 8, y + 1, 9, 21);
+		fill(x + 2, y + 8, 21, 1, true);
+		fill(x + 2, y + 15, 21, 1, true);
+		break;
+	case APP_PACKET:	// a terminal: a screen with a prompt and a cursor
+		frame(x, y + 2, 24, 17);
+		fill(x + 3, y + 6, 2, 2, true);
+		fill(x + 5, y + 8, 2, 2, true);
+		fill(x + 3, y + 10, 2, 2, true);
+		fill(x + 9, y + 12, 6, 2, true);
+		fill(x + 8, y + 19, 8, 3, true);
+		break;
 	default:
 		for (int i = 0; i < 4; i++) {
 			fill(x, y + 2 + i * 5, 3, 3, true);
@@ -583,7 +605,7 @@ static void draw_launcher(void)
 		draw_icon((uint8_t)i, x + (tw - 24) / 2, 38);
 		centered(TINY, x, tw, 78, APP_NAMES[i], sel);
 	}
-	footer("UP/DOWN  MENU = OPEN  1-7");
+	footer("UP/DOWN  MENU = OPEN  1-9");
 }
 
 // --- lists: messages, contacts, zones, channels ---
@@ -1325,8 +1347,9 @@ static bool same_ci(const char *a, const char *b, size_t n)
 	return true;
 }
 
-// the channel in this zone named "<kind>" or "<kind> <call>" (call NULL: any), its position or -1
-static int find_kind(const char *kind, const char *call)
+// the channel in this zone named "<kind>" or "<kind> <call>" (call NULL: any), its position or -1. found (if not NULL)
+// gets what follows the kind
+static int find_kind(const char *kind, const char *call, char *found)
 {
 	static zone_t z;	// static: a zone is too large for the UI task's stack
 	if (!codeplug_zone(V->zone_index, &z))
@@ -1340,15 +1363,18 @@ static int find_kind(const char *kind, const char *call)
 		const char *rest = name + k;
 		while (*rest == ' ')
 			rest++;
-		if (call == NULL || same_ci(rest, call, strlen(call) + 1u))
+		if (call == NULL || same_ci(rest, call, strlen(call) + 1u)) {
+			if (found != NULL)
+				strcpy(found, rest);
 			return (int)i;
+		}
 	}
 	return -1;
 }
 
 static bool visit_send(const char *to, const char *msg, bool via)
 {
-	const int pos = via ? find_kind("PKT", NULL) : find_kind("GW", to);
+	const int pos = via ? find_kind("PKT", NULL, NULL) : find_kind("GW", to, NULL);
 	if (pos < 0 || (!V->vfo && V->zone_pos == (uint16_t)pos && visit_pos < 0))
 		return false;	// no such channel, or on it already: sent as usual
 	if (visit_pos < 0) {
@@ -1413,6 +1439,647 @@ static void visit_tick(void)
 		radio_req_zone_pos(visit_back);
 	set_note("BACK");
 }
+
+// --- packet radio: a terminal for a connection of our own (aprs/packet.h). Packet uses the zone's "PKT" channel: the
+// radio goes there while the terminal is open, a connection runs or the host's KISS program sends connected-mode
+// frames, and comes back 60 s after the last activity. Without a PKT channel packet uses the channel in use ---
+
+#if CONFIG_PACKET
+#define PK_LINES	40
+#define PK_COLS		31	// TINY on 160 px
+static char pk_log[PK_LINES][PK_COLS + 1];
+static uint8_t pk_head, pk_n = 1;	// a ring of lines, the last one being filled
+static uint8_t pk_scroll;		// lines back from the newest
+static char pk_call[12], pk_via[24], pk_line[64], pk_peer[12];
+static textin_t ti_pk_call, ti_pk_via, ti_pk_line;
+static uint8_t pk_field;		// the connect form: 0 call, 1 via
+static bool pk_ask_disc, pk_gave_up;
+static uint16_t pk_events_seen;
+static uint8_t pk_state;
+static int16_t pk_pos = -1;		// the PKT channel the radio was taken to, else -1
+static uint16_t pk_back;
+static bool pk_back_vfo;
+static uint32_t pk_asked;
+
+static char *pk_cur(void) { return pk_log[(pk_head + pk_n - 1u) % PK_LINES]; }
+
+static void pk_newline(void)
+{
+	if (pk_n < PK_LINES)
+		pk_n++;
+	else
+		pk_head = (uint8_t)((pk_head + 1u) % PK_LINES);
+	pk_cur()[0] = 0;
+}
+
+static void pk_put(char c)
+{
+	if (c == '\n') {
+		pk_newline();
+		return;
+	}
+	if ((unsigned char)c < 32u)
+		return;
+	if ((unsigned char)c >= 127u)
+		c = '?';
+	char *l = pk_cur();
+	size_t n = strlen(l);
+	if (n >= PK_COLS) {
+		pk_newline();
+		l = pk_cur();
+		n = 0;
+	}
+	l[n] = c;
+	l[n + 1] = 0;
+}
+
+static void pk_say(const char *s)
+{
+	if (pk_cur()[0])
+		pk_newline();
+	for (const char *p = "*** "; *p; p++)
+		pk_put(*p);
+	for (; *s; s++)
+		pk_put(*s);
+	pk_newline();
+	pk_scroll = 0;
+	dirty = true;
+}
+
+static void pk_open(void)
+{
+	if (ti_pk_call.buf == NULL) {
+		ti_start(&ti_pk_call, pk_call, sizeof pk_call - 1, TI_UPPER);
+		ti_start(&ti_pk_via, pk_via, sizeof pk_via - 1, TI_UPPER);
+		ti_start(&ti_pk_line, pk_line, sizeof pk_line - 1, TI_UPPER);
+	}
+	pk_ask_disc = false;
+	pk_scroll = 0;
+	scr = S_PKT;
+}
+
+static void pk_go_back(void)
+{
+	if (pk_back_vfo)
+		radio_req_vfo(true);
+	else
+		radio_req_zone_pos(pk_back);
+	set_note("BACK");
+}
+
+static void pk_tick(void)
+{
+	packet_view_t v;
+	packet_view(&v);
+	if (v.state != AX25L_FREE)
+		snprintf(pk_peer, sizeof pk_peer, "%s", v.peer);
+	if (v.state != pk_state) {
+		pk_state = v.state;
+		pk_ask_disc = false;
+		dirty = true;
+	}
+	if (v.events != pk_events_seen) {
+		char s[32];
+		pk_events_seen = v.events;
+		switch (v.event) {
+		case AX25L_EV_CONNECTED: snprintf(s, sizeof s, "CONNECTED TO %s", pk_peer); break;
+		case AX25L_EV_INCOMING:
+			snprintf(s, sizeof s, "%s CONNECTED", pk_peer);
+			ui_svc_beep(UI_BEEP_MESSAGE);
+			break;
+		case AX25L_EV_BUSY: snprintf(s, sizeof s, "%s BUSY", pk_peer); break;
+		case AX25L_EV_TIMEOUT: snprintf(s, sizeof s, "NO ANSWER"); break;
+		default: snprintf(s, sizeof s, "DISCONNECTED"); break;
+		}
+		pk_say(s);
+	}
+	char in[96];
+	size_t n;
+	while ((n = packet_read(in, sizeof in)) != 0) {
+		for (size_t i = 0; i < n; i++)
+			pk_put(in[i]);
+		dirty = true;
+	}
+
+	// the PKT channel: there while packet is in use, back once it is not
+	const bool active = scr == S_PKT || v.wants_air;
+	bool ok;
+	if (pk_pos >= 0) {
+		const bool there = !V->vfo && V->zone_pos == (uint16_t)pk_pos;
+		if (!active) {
+			if (there && !heard() && V->state != RS_TX) {
+				pk_pos = -1;
+				pk_go_back();
+			} else if (!there) {
+				pk_pos = -1;
+			}
+		} else if (!there && now - pk_asked > 3000u) {
+			pk_pos = -1;	// the user went somewhere else: packet stays on that channel
+			pk_gave_up = true;
+		}
+		ok = there;
+	} else {
+		const int pos = active && !pk_gave_up && visit_pos < 0 ? find_kind("PKT", NULL, NULL) : -1;
+		const bool on_it = pos >= 0 && !V->vfo && V->zone_pos == (uint16_t)pos;
+		if (pos >= 0 && !on_it) {
+			pk_back = V->zone_pos;
+			pk_back_vfo = V->vfo;
+			pk_pos = (int16_t)pos;
+			pk_asked = now;
+			quad = false;
+			if (V->vfo)
+				radio_req_vfo(false);
+			radio_req_zone_pos((uint16_t)pos);
+			set_note("TO THE PKT CHANNEL");
+			ok = false;
+		} else {
+			ok = visit_pos < 0;	// on the PKT channel, or there is none: the channel in use
+		}
+	}
+	if (!active)
+		pk_gave_up = false;
+	packet_set_channel(ok, scr == S_PKT);
+}
+
+static void draw_pkt(void)
+{
+	const bool blink = (now / 400u) & 1u;
+	const bool free_ = pk_state == AX25L_FREE;
+	const char *st = pk_state == AX25L_CONNECTED ? "CON" : pk_state == AX25L_CONNECTING ? "..." :
+		pk_state == AX25L_DISCONNECTING ? "END" : NULL;
+	textin_t *ti = free_ ? (pk_field == 0 ? &ti_pk_call : &ti_pk_via) : &ti_pk_line;
+	header(free_ ? "PACKET" : pk_peer, st, ti_mode_name(ti));
+	int top = 16;
+	if (free_) {
+		text(TINY, 1, 18, "CALL", pk_field == 0);
+		int x = text(SMALL, 28, 16, pk_call, false);
+		if (pk_field == 0 && blink)
+			fill(x, 27, 6, 1, true);
+		text(TINY, 1, 31, "VIA", pk_field == 1);
+		x = text(SMALL, 28, 29, pk_via, false);
+		if (pk_field == 1 && blink)
+			fill(x, 40, 6, 1, true);
+		fill(0, 42, W, 1, true);
+		top = 45;
+	}
+	const int bottom = free_ ? H - 12 : H - 26;
+	const int rows = (bottom - top) / 9;
+	int last = (int)pk_n - 1 - (int)pk_scroll;
+	if (pk_cur()[0] == 0 && pk_scroll == 0)
+		last--;		// the empty line being filled
+	for (int r = rows - 1; r >= 0 && last >= 0; r--, last--)
+		text(TINY, 1, top + r * 9, pk_log[(pk_head + (unsigned)last) % PK_LINES], false);
+	if (!free_) {
+		fill(0, H - 25, W, 1, true);
+		const int cols = (W - 8) / 6;
+		const int len = (int)strlen(pk_line);
+		const char *shown = len > cols ? pk_line + len - cols : pk_line;
+		int x = text(SMALL, 1, H - 23, shown, false);
+		if (blink && !ti_pending(&ti_pk_line))
+			fill(x, H - 13, 6, 1, true);
+	}
+	footer(free_ ? "UP/DOWN FIELD  MENU = CONNECT" : pk_ask_disc ? "MENU AGAIN = DISCONNECT" :
+		pk_line[0] ? "* DEL  # MODE  MENU = SEND" : "UP/DOWN SCROLL  MENU = END");
+}
+
+static void key_pkt(const input_event_t *ev)
+{
+	const uint8_t a = ev->action;
+	const int d = digit_of(a);
+	const bool free_ = pk_state == AX25L_FREE;
+	textin_t *ti = free_ ? (pk_field == 0 ? &ti_pk_call : &ti_pk_via) : &ti_pk_line;
+	if (a != ACT_SELECT)
+		pk_ask_disc = false;
+	if (d >= 0) {
+		ti_digit(ti, (uint8_t)d);
+		return;
+	}
+	switch (a) {
+	case ACT_CONTEXT: ti->mode = (uint8_t)((ti->mode + 1u) % 3u); ti->key = -1; break;
+	case ACT_QUICK:
+		if (ev->gesture == GESTURE_LONG)
+			ti->buf[0] = 0;
+		else
+			ti_back(ti);
+		break;
+	case ACT_NAV_UP:
+		if (free_)
+			pk_field ^= 1u;
+		else if (pk_scroll + 1u < pk_n)
+			pk_scroll++;
+		break;
+	case ACT_NAV_DOWN:
+		if (free_)
+			pk_field ^= 1u;
+		else if (pk_scroll > 0)
+			pk_scroll--;
+		break;
+	case ACT_SELECT:
+		if (free_) {
+			if (!pk_call[0]) {
+				set_note("CALL?");
+			} else if (packet_connect(pk_call, pk_via, now)) {
+				char s[40];
+				snprintf(s, sizeof s, "CONNECTING TO %s", pk_call);
+				pk_say(s);
+			} else {
+				set_note("BAD CALL / NO MY CALL");
+			}
+		} else if (pk_line[0]) {
+			if (packet_send_line(pk_line, now)) {
+				for (const char *p = pk_line; *p; p++)
+					pk_put(*p);
+				pk_put('\n');
+				pk_line[0] = 0;
+				ti_pk_line.key = -1;
+				pk_scroll = 0;
+			} else {
+				set_note(pk_state == AX25L_CONNECTED ? "WAIT: BUFFER FULL" : "NOT CONNECTED");
+			}
+		} else if (pk_ask_disc) {
+			pk_ask_disc = false;
+			packet_disconnect(now);
+		} else {
+			pk_ask_disc = true;
+		}
+		break;
+	case ACT_BACK:
+		if (ti->buf[0] && !free_)
+			ti_back(ti);
+		else
+			scr = S_MAIN;	// a connection stays up
+		break;
+	default: break;
+	}
+}
+#endif
+
+// --- the Internet: the K5's services through a gateway (K5 SMS "#<parts> <service> <text>" to the call of the zone's
+// "GW <call>" channel). The answer comes back in parts, "(1/3) ...", and is put together here ---
+
+#if CONFIG_APRS
+typedef struct {
+	const char *name, *prefix, *ask;	// ask: the input asked for, NULL none
+} net_svc_t;
+
+static const net_svc_t NET_SVC[] = {
+	{ "WEATHER", "WX", "PLACE" }, { "NEWS", "NEWS", NULL }, { "WIKIPEDIA", "WIKI", "SEARCH" },
+	{ "TIME", "TIME", NULL }, { "SUN + MOON", "SUN", "PLACE" }, { "TRAIN TIMES", "BAHN", "STATION" },
+	{ "HOLIDAYS", "FEIERTAG", NULL },
+	{ "PING", "PING", "HOST OR IP" }, { "TRACEROUTE", "TRACE", "HOST OR IP" }, { "DNS LOOKUP", "DNS", "HOST" },
+	{ "WHOIS", "WHOIS", "DOMAIN" }, { "WEBSITE CHECK", "WEB", "ADDRESS" }, { "PORT CHECK", "PORT", "HOST PORT" },
+	{ "GATEWAY IP", "IP", NULL },
+	{ "BAND COND.", "SOLAR", NULL }, { "DX CLUSTER", "DXC", NULL }, { "CALLSIGN", "CALL", "CALLSIGN" },
+	{ "QTH LOCATOR", "LOC", "PLACE" },
+	{ "CALCULATOR", "CALC", "TERM" }, { "CURRENCY", "FX", "100 USD EUR" }, { "CRYPTO", "CRYPTO", "COIN" },
+	{ "TELEGRAM", "TG", "MESSAGE" }, { "E-MAIL", "MAIL", "TEXT" },
+	{ "HELP", "HELP", NULL },
+};
+
+typedef struct {
+	const char *name;
+	uint8_t first, count;	// in NET_SVC; count 0: the last answer
+} net_group_t;
+
+static const net_group_t NET_GROUPS[] = {
+	{ "INFO", 0, 7 }, { "NETWORK", 7, 7 }, { "HAM RADIO", 14, 4 }, { "TOOLS", 18, 3 }, { "MESSAGES", 21, 2 },
+	{ "HELP", 23, 1 }, { "LAST ANSWER", 0, 0 },
+};
+#define NET_NGROUPS	(sizeof NET_GROUPS / sizeof NET_GROUPS[0])
+#define NET_REQ_PARTS	8u
+#define NET_PART_LEN	50
+#define NET_WAIT_MS	90000u	// no answer at all
+#define NET_QUIET_MS	25000u	// no new part: show what is there
+#define NET_REQ_MAX	49	// a K5 SMS
+
+typedef enum { NM_GROUPS, NM_SERVICES, NM_TO, NM_INPUT, NM_WAIT, NM_VIEW } net_mode_t;
+static uint8_t net_mode, net_group, net_sel, net_svc;
+static char net_gw[CODEPLUG_NAME_LEN + 1], net_to[32], net_in[48];
+static textin_t ti_net_to, ti_net_in;
+static uint32_t net_asked, net_part_at;
+static char net_part[K5SMS_NET_PARTS][NET_PART_LEN + 1];
+static uint32_t net_have;	// a bit per part
+static uint8_t net_parts;	// the count the gateway gave, 0 none yet
+static char net_ans[K5SMS_NET_PARTS * (NET_PART_LEN + 1) + 1];
+static uint16_t net_top;	// the first line shown
+
+static bool net_find_gw(void)
+{
+	return find_kind("GW", NULL, net_gw) >= 0 && net_gw[0] != 0;
+}
+
+static void net_join(void)
+{
+	size_t n = 0;
+	net_ans[0] = 0;
+	for (uint8_t i = 0; i < net_parts && i < K5SMS_NET_PARTS; i++) {
+		const char *s = (net_have >> i) & 1u ? net_part[i] : "[...]";
+		n += (size_t)snprintf(net_ans + n, sizeof net_ans - n, "%s%s", n ? " " : "", s);
+		if (n >= sizeof net_ans)
+			break;
+	}
+	net_top = 0;
+}
+
+static void net_send(void)
+{
+	char req[64];
+	const net_svc_t *s = &NET_SVC[net_svc];
+	int n = snprintf(req, sizeof req, "#%u %s", NET_REQ_PARTS, s->prefix);
+	if (strcmp(s->prefix, "MAIL") == 0)
+		n += snprintf(req + n, sizeof req - (size_t)n, " %s", net_to);
+	if (s->ask != NULL && net_in[0])
+		snprintf(req + n, sizeof req - (size_t)n, " %s", net_in);
+	req[NET_REQ_MAX] = 0;
+	if (!net_find_gw()) {
+		set_note("NO GW CHANNEL");
+		net_mode = NM_SERVICES;
+		return;
+	}
+	bool ok = visit_send(net_gw, req, false);	// sent once the GW channel is tuned
+	if (!ok)
+		ok = ui_svc_aprs_send_message(net_gw, req, APRS_MSG_K5);
+	if (!ok) {
+		set_note("NOT SENT");
+		net_mode = NM_SERVICES;
+		return;
+	}
+	net_asked = net_part_at = now;
+	net_have = 0;
+	net_parts = 0;
+	net_mode = NM_WAIT;
+}
+
+// a message from the gateway since the request: "(i/n) text", or anything else as the whole answer
+static bool net_take(const aprs_msg_t *m)
+{
+	if (!same_ci(m->from, net_gw, strlen(net_gw) + 1u) || (int32_t)(m->ms - net_asked) < 0)
+		return false;
+	unsigned i = 1, c = 1;
+	const char *t = m->text;
+	if (t[0] == '(') {
+		char *e;
+		i = (unsigned)strtoul(t + 1, &e, 10);
+		if (*e == '/') {
+			c = (unsigned)strtoul(e + 1, &e, 10);
+			if (*e == ')') {
+				t = e + 1;
+				while (*t == ' ')
+					t++;
+			} else {
+				i = c = 1;
+				t = m->text;
+			}
+		} else {
+			i = c = 1;
+			t = m->text;
+		}
+	}
+	if (i == 0 || c == 0 || i > c || i > K5SMS_NET_PARTS)
+		return false;
+	net_parts = (uint8_t)(c > K5SMS_NET_PARTS ? K5SMS_NET_PARTS : c);
+	if (!((net_have >> (i - 1u)) & 1u)) {
+		size_t n = strlen(t);
+		if (n > NET_PART_LEN)
+			n = NET_PART_LEN;
+		memcpy(net_part[i - 1u], t, n);
+		net_part[i - 1u][n] = 0;
+		net_have |= 1u << (i - 1u);
+		net_part_at = now;
+	}
+	return true;
+}
+
+static void net_tick(void)
+{
+	if (net_mode != NM_WAIT)
+		return;
+	aprs_msg_t m;
+	const uint8_t count = ui_svc_aprs_msg_count();
+	for (uint8_t i = 0; i < count; i++)
+		if (ui_svc_aprs_msg(i, &m, false) && !m.read && net_take(&m))
+			ui_svc_aprs_msg(i, &m, true);	// read here: no unread SMS for it
+	const uint32_t all = net_parts >= 32u ? 0xFFFFFFFFu : (1u << net_parts) - 1u;
+	if (net_parts != 0 && (net_have & all) == all) {
+		net_join();
+		net_mode = NM_VIEW;
+		ui_svc_beep(UI_BEEP_MESSAGE);
+	} else if (net_have != 0 && now - net_part_at > NET_QUIET_MS) {
+		net_join();
+		net_mode = NM_VIEW;
+		set_note("PARTS MISSING");
+	} else if (net_have == 0 && now - net_asked > NET_WAIT_MS) {
+		net_mode = NM_SERVICES;
+		set_note("NO ANSWER");
+	}
+	dirty = true;
+}
+
+// the gateway's parts while waiting: no popup for each
+static bool net_quiet(const char *from)
+{
+	return (net_mode == NM_WAIT || (net_mode == NM_VIEW && scr == S_NET)) &&
+	       same_ci(from, net_gw, strlen(net_gw) + 1u);
+}
+
+static void net_open(void)
+{
+	if (ti_net_in.buf == NULL) {
+		ti_start(&ti_net_to, net_to, sizeof net_to - 1, TI_LOWER);
+		ti_start(&ti_net_in, net_in, sizeof net_in - 1, TI_UPPER);
+	}
+	if (net_mode != NM_WAIT && net_mode != NM_VIEW) {
+		net_mode = NM_GROUPS;
+		net_sel = 0;
+	}
+	scr = S_NET;
+}
+
+static void net_rows(const char *const *names, int count, int sel)
+{
+	const int rows = (H - 16 - 12) / 11;
+	const int first = sel >= rows ? sel - rows + 1 : 0;
+	for (int r = 0; r < rows && first + r < count; r++) {
+		const int y = 16 + r * 11;
+		const bool on = first + r == sel;
+		if (on)
+			fill(0, y - 1, W, 11, true);
+		text(SMALL, 2, y - 1, names[first + r], on);
+	}
+}
+
+static void draw_net(void)
+{
+	const char *names[8];
+	switch (net_mode) {
+	case NM_GROUPS:
+		header("INTERNET", NULL, net_find_gw() ? net_gw : "NO GW");
+		for (unsigned i = 0; i < NET_NGROUPS; i++)
+			names[i] = NET_GROUPS[i].name;
+		net_rows(names, (int)NET_NGROUPS, net_sel);
+		footer("UP/DOWN  MENU = OPEN");
+		break;
+	case NM_SERVICES: {
+		const net_group_t *g = &NET_GROUPS[net_group];
+		header(g->name, NULL, NULL);
+		for (uint8_t i = 0; i < g->count; i++)
+			names[i] = NET_SVC[g->first + i].name;
+		net_rows(names, g->count, net_sel);
+		footer("UP/DOWN  MENU = ASK");
+		break;
+	}
+	case NM_TO:
+	case NM_INPUT: {
+		const bool to = net_mode == NM_TO;
+		textin_t *ti = to ? &ti_net_to : &ti_net_in;
+		header(NET_SVC[net_svc].name, NULL, ti_mode_name(ti));
+		text(TINY, 1, 18, to ? "TO" : NET_SVC[net_svc].ask, false);
+		const int cols = (W - 2) / 6;
+		const int len = (int)strlen(ti->buf);
+		for (int r = 0; r < 4 && r * cols <= len; r++) {
+			char line[30];
+			snprintf(line, (size_t)cols + 1u, "%s", ti->buf + r * cols);
+			text(SMALL, 1, 29 + r * 12, line, false);
+		}
+		if ((now / 400u) & 1u)
+			fill(1 + (len % cols) * 6, 29 + (len / cols) * 12 + 11, 6, 1, true);
+		footer(to ? "* DEL  # MODE  MENU = NEXT" : "* DEL  # MODE  MENU = ASK");
+		break;
+	}
+	case NM_WAIT: {
+		char s[24];
+		header(NET_SVC[net_svc].name, NULL, net_gw);
+		centered(BIG, 0, W, 40, visit_pending ? "TO GW CHANNEL" : "WAITING", false);
+		unsigned got = 0;
+		for (unsigned i = 0; i < K5SMS_NET_PARTS; i++)
+			got += (net_have >> i) & 1u;
+		if (net_parts)
+			snprintf(s, sizeof s, "PART %u OF %u", got, (unsigned)net_parts);
+		else
+			snprintf(s, sizeof s, "%lu S", (unsigned long)((now - net_asked) / 1000u));
+		centered(SMALL, 0, W, 64, s, false);
+		footer("EXIT = CANCEL");
+		break;
+	}
+	default: {
+		header("ANSWER", NULL, net_gw);
+		static const char *start[64];
+		static uint8_t len[64];
+		const int n = wrap(net_ans, 26, start, len, 64);
+		const int rows = (H - 16 - 12) / 12;
+		if (net_top + rows > n)
+			net_top = (uint16_t)(n > rows ? n - rows : 0);
+		if (n == 0)
+			centered(BIG, 0, W, 50, "EMPTY", false);
+		for (int i = 0; i < rows && net_top + i < n; i++) {
+			char line[28];
+			memcpy(line, start[net_top + i], len[net_top + i]);
+			line[len[net_top + i]] = 0;
+			text(SMALL, 1, 16 + i * 12, line, false);
+		}
+		footer("UP/DOWN SCROLL  EXIT = BACK");
+		break;
+	}
+	}
+}
+
+static void key_net(const input_event_t *ev)
+{
+	const uint8_t a = ev->action;
+	const bool up = a == ACT_NAV_UP || (a == ACT_ENC_STEP && ev->value < 0);
+	const bool down = a == ACT_NAV_DOWN || (a == ACT_ENC_STEP && ev->value > 0);
+	switch (net_mode) {
+	case NM_GROUPS:
+	case NM_SERVICES: {
+		const int count = net_mode == NM_GROUPS ? (int)NET_NGROUPS : NET_GROUPS[net_group].count;
+		const int d = digit_of(a);
+		if (up)
+			net_sel = (uint8_t)((net_sel + count - 1) % count);
+		else if (down)
+			net_sel = (uint8_t)((net_sel + 1) % count);
+		else if (d >= 1 && d <= count)
+			net_sel = (uint8_t)(d - 1);
+		else if (a == ACT_BACK) {
+			if (net_mode == NM_GROUPS) {
+				scr = S_MAIN;
+			} else {
+				net_sel = net_group;
+				net_mode = NM_GROUPS;
+			}
+			break;
+		}
+		if (a != ACT_SELECT && !(d >= 1 && d <= count))
+			break;
+		if (net_mode == NM_GROUPS) {
+			net_group = net_sel;
+			net_sel = 0;
+			if (NET_GROUPS[net_group].count == 0) {
+				net_mode = NM_VIEW;
+				net_top = 0;
+			} else {
+				net_mode = NM_SERVICES;
+			}
+		} else {
+			net_svc = (uint8_t)(NET_GROUPS[net_group].first + net_sel);
+			net_in[0] = 0;
+			if (strcmp(NET_SVC[net_svc].prefix, "MAIL") == 0)
+				net_mode = NM_TO;
+			else if (NET_SVC[net_svc].ask != NULL)
+				net_mode = NM_INPUT;
+			else
+				net_send();
+		}
+		break;
+	}
+	case NM_TO:
+	case NM_INPUT: {
+		textin_t *ti = net_mode == NM_TO ? &ti_net_to : &ti_net_in;
+		const int d = digit_of(a);
+		if (d >= 0)
+			ti_digit(ti, (uint8_t)d);
+		else if (a == ACT_CONTEXT) {
+			ti->mode = (uint8_t)((ti->mode + 1u) % 3u);
+			ti->key = -1;
+		} else if (a == ACT_QUICK) {
+			if (ev->gesture == GESTURE_LONG)
+				ti->buf[0] = 0;
+			else
+				ti_back(ti);
+		} else if (a == ACT_SELECT) {
+			if (!ti->buf[0])
+				set_note("TYPE SOMETHING");
+			else if (net_mode == NM_TO)
+				net_mode = NM_INPUT;
+			else
+				net_send();
+		} else if (a == ACT_BACK) {
+			if (ti->buf[0])
+				ti_back(ti);
+			else
+				net_mode = net_mode == NM_INPUT && strcmp(NET_SVC[net_svc].prefix, "MAIL") == 0 ? NM_TO :
+					NM_SERVICES;
+		}
+		break;
+	}
+	case NM_WAIT:
+		if (a == ACT_BACK) {
+			net_mode = NM_SERVICES;
+			set_note("CANCELLED");
+		}
+		break;
+	default:
+		if (up && net_top > 0)
+			net_top--;
+		else if (down)
+			net_top++;	// draw_net stops it at the end
+		else if (a == ACT_BACK || a == ACT_SELECT) {
+			net_mode = NM_GROUPS;
+			net_sel = 0;
+		}
+		break;
+	}
+}
+#endif
 
 // --- settings: the K5's three columns, Groups | Setting | Config ---
 
@@ -1776,11 +2443,17 @@ static void open_app(uint8_t a)
 	case APP_ZONES: open_list(S_ZONES); break;
 	case APP_FC: fc_open(); break;
 	case APP_PAGER: page_sel = 0; scr = S_PAGER; break;
-	default: open_list(S_CHANNELS); break;
+#if CONFIG_APRS
+	case APP_NET: net_open(); break;
+#endif
+#if CONFIG_PACKET
+	case APP_PACKET: pk_open(); break;
+#endif
+	case APP_CHANNELS: open_list(S_CHANNELS); break;
+	default: set_note("NOT IN THIS BUILD"); break;
 	}
 }
 
-static int digit_of(uint8_t act) { return act >= ACT_DIGIT_0 && act <= ACT_DIGIT_9 ? act - ACT_DIGIT_0 : -1; }
 
 static void entry_start(uint8_t kind)
 {
@@ -2186,6 +2859,12 @@ void ui_app_key(const input_event_t *ev)
 	case S_WRITE: key_write(ev); break;
 	case S_FC: key_fc(ev); break;
 	case S_PAGER: key_pager(ev); break;
+#if CONFIG_PACKET
+	case S_PKT: key_pkt(ev); break;
+#endif
+#if CONFIG_APRS
+	case S_NET: key_net(ev); break;
+#endif
 	default: key_lists(ev); break;
 	}
 }
@@ -2235,6 +2914,12 @@ static void handle_event(const ui_event_t *ev)
 		break;
 	case UI_EV_APRS_MESSAGE:
 		visit_answer(w);
+#if CONFIG_APRS
+		if (net_quiet(w)) {
+			dirty = true;
+			break;	// a part of the Internet answer: the app shows it
+		}
+#endif
 		snprintf(b, sizeof b, "K5 %s: %s", w, ev->text);
 		popup("SMS - MENU = READ", b);
 		ui_svc_beep(UI_BEEP_MESSAGE);
@@ -2280,12 +2965,18 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
 		pop_until = 0;
 		dirty = true;
 	}
-	if (fn || entry != E_NONE || scr == S_WRITE)
+	if (fn || entry != E_NONE || scr == S_WRITE || scr == S_PKT || scr == S_NET)
 		dirty = true;	// the cursor blinks
 	vfo_follow();
 	quad_tick();
 	fc_tick();
 	visit_tick();
+#if CONFIG_PACKET
+	pk_tick();
+#endif
+#if CONFIG_APRS
+	net_tick();
+#endif
 	pager_poll();
 	// auto power off: no key for the time set and the radio quiet
 	int32_t off_min = ui_svc_setting_get(UI_SET_AUTO_OFF_MIN);
@@ -2322,6 +3013,12 @@ void ui_app_draw(void)
 	case S_CHANNELS: draw_codeplug_list(zone.name[0] ? zone.name : "CHANNELS", channel_row); break;
 	case S_FC: draw_fc(); break;
 	case S_PAGER: draw_pager(); break;
+#if CONFIG_PACKET
+	case S_PKT: draw_pkt(); break;
+#endif
+#if CONFIG_APRS
+	case S_NET: draw_net(); break;
+#endif
 	default: break;
 	}
 	if (pop_until != 0)

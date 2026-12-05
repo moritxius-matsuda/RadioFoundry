@@ -40,6 +40,58 @@ uint32_t settings_read_field(size_t offset, size_t size)
 settings_t *settings_begin(void) { return &sim_settings; }
 void settings_end(uint32_t now_ms) { (void)now_ms; }
 
+#if CONFIG_PACKET
+// Packet radio without the APRS engine: a connect is answered at once, with a node's greeting
+#include "aprs/packet.h"
+#include "aprs/ax25link.h"
+
+static struct {
+	packet_view_t v;
+	const char *rx;
+} pk;
+
+bool packet_connect(const char *call, const char *via, uint32_t now_ms)
+{
+	(void)via;
+	pk.v.state = AX25L_CONNECTED;
+	snprintf(pk.v.peer, sizeof pk.v.peer, "%s", call);
+	pk.v.event = AX25L_EV_CONNECTED;
+	pk.v.events++;
+	pk.v.last_ms = now_ms;
+	pk.rx = "*** Connected to nodeWelcome to the packet node.Type HELP for the commands.=>";
+	return true;
+}
+
+void packet_disconnect(uint32_t now_ms)
+{
+	pk.v.state = AX25L_FREE;
+	pk.v.event = AX25L_EV_DISCONNECTED;
+	pk.v.events++;
+	pk.v.last_ms = now_ms;
+}
+
+bool packet_send_line(const char *text, uint32_t now_ms)
+{
+	(void)text;
+	(void)now_ms;
+	return pk.v.state == AX25L_CONNECTED;
+}
+
+size_t packet_read(char *out, size_t max)
+{
+	size_t n = 0;
+	while (pk.rx != NULL && *pk.rx && n < max) {
+		out[n++] = *pk.rx == '' ? '
+' : *pk.rx;
+		pk.rx++;
+	}
+	return n;
+}
+
+void packet_view(packet_view_t *v) { *v = pk.v; }
+void packet_set_channel(bool ok, bool terminal) { (void)ok; pk.v.wants_air = terminal; }
+#endif
+
 static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "01-splash", "splash", NULL },
 	{ "02-main-fm", "", "home" },
@@ -69,6 +121,11 @@ static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "26-pager", "ok 7", "pager" },
 	{ "27-settings-pager", "long:ok down down down down ok", "settings" },
 	{ "28-launcher-end", "ok up", "launcher" },
+	{ "29-packet", "ok 9 3 2 2 ctx ctx 0 ctx 2 2 2", "packet" },
+	{ "30-packet-session", "ok 9 3 2 2 ctx ctx 0 ctx 2 2 2 ok wait:200 4 4 3 3 5 5 5 7", "packet" },
+	{ "31-internet", "ok 8", "internet" },
+	{ "32-internet-info", "ok 8 ok", "internet" },
+	{ "33-internet-input", "ok 8 ok ok 6 6 6 8 8 6 6 2 2 2", "internet" },
 };
 
 int main(int argc, char **argv)

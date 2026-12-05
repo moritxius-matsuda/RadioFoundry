@@ -22,7 +22,7 @@ K5-Hauptbildschirm, K5-Menü mit drei Spalten. Die Menüs sind nur Englisch, wie
 | `#` lang | Tastensperre |
 | `*` | Scan |
 | `*` lang | Quad-Scan über VFO A bis D |
-| Grün | Apps (SMS, Settings, Contacts, Zones, Channels, Freq, Pager), lang = Settings |
+| Grün | Apps (SMS, Settings, Contacts, Zones, Channels, Freq, Pager, Internet, Packet), lang = Settings |
 | Rot | Zurück, temporäres Sprechziel verwerfen |
 | SK2 | Zeitschlitz (DMR) / Bandbreite (FM), lang = Hear all |
 | SK3 | Sendeleistung |
@@ -41,7 +41,9 @@ SMS: Empfänger nur Ziffern = DMR privat, `TG123` = Sprechgruppe, Rufzeichen = K
 | K5-SMS empfangen | Settings > SMS > K5 receive: ON |
 | K5-SMS über Digipeater (VIA1/VIA2) | Text beginnt mit `[DB0ABC] ` oder `[DB0ABC,DB0XYZ] ` |
 | Selbst K5-Digipeater sein | Settings > SMS > Digipeater: ON |
-| Internet über ein K5-Gateway | K5-SMS an das Gateway-Rufzeichen, z. B. `WX Berlin`; Antwort kommt als `(1/n) ...` |
+| Internet über ein K5-Gateway: Wetter, News, Wikipedia, Bahn, Ping, DNS, DX-Cluster, Rechner, Telegram, E-Mail u. a. | Apps > Internet; braucht einen Kanal `GW <Rufzeichen>` in der Zone, Antwort wird aus den Teilen `(1/n) ...` zusammengesetzt |
+| Packet Radio (AX.25 connected, 1200 Bd), Terminal auf dem Gerät | Apps > Packet: Rufzeichen und VIA eingeben, Grün = verbinden; Zeile tippen, Grün = senden; leere Zeile, 2x Grün = trennen |
+| Packet-Kanal automatisch: hin beim Öffnen des Terminals, bei einer Verbindung oder KISS-Frames vom PC, zurück 60 s nach dem Letzten | Kanal in der Zone heißt `PKT` |
 | Relais-Nachrichten `>CALL text` / `<CALL text` | wie beim K5 |
 | DTMF-Tempo Normal / Fast / Slow | Settings > SMS > K5 speed |
 | K5-SMS an andere mitlesen | Settings > SMS > For others: ON |
@@ -56,6 +58,10 @@ SMS: Empfänger nur Ziffern = DMR privat, `TG123` = Sprechgruppe, Rufzeichen = K
 Pager und CTCSS-Suche hören auf das FM-Empfangsaudio, das auch APRS bekommt. Filtert der Audioweg tiefe Töne weg,
 findet die Suche kein CTCSS, und ein starker Hochpass kann POCSAG stören. Senden von POCSAG geht auf dem DM-1701
 nicht.
+
+Packet: Das Terminal läuft weiter, wenn man es mit Rot verlässt; die Verbindung bleibt. Eingehende Verbindungen nimmt
+das Gerät nur bei offenem Terminal an, sonst bleibt das einem KISS-Programm am PC überlassen. CTCSS wird bei Packet
+nicht gesendet. Einzelheiten: [docs/spec/packet.md](docs/spec/packet.md).
 
 ## K5-SMS
 
