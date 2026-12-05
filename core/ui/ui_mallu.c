@@ -880,6 +880,35 @@ static uint16_t count_contacts(void)
 	return n;
 }
 
+// --- the talk target and the mode, through the UI services ---
+
+// The VFO's mode: a channel keeps the codeplug's (copy it to the VFO first)
+static void set_mode(uint8_t mode)
+{
+	if (!V->vfo)
+		set_note("MODE: IN VFO ONLY (P1)");
+	else
+		ui_svc_mode(mode);
+}
+
+// Talk to the last caller: the talk group of a group call, the caller of a private one
+static void call_back(void)
+{
+	const radio_dmr_call_t *k = &V->dmr.last;
+	if (V->dmr.last_ms == 0 || k->src == 0) {
+		set_note("NO CALL YET");
+		return;
+	}
+	ui_svc_talk_to(k->group ? k->dst : k->src, !k->group, UI_TALK_TEMPORARY);
+}
+
+static void talk_to_contact(uint16_t index)
+{
+	contact_t c;
+	if (codeplug_contact(index, &c))
+		ui_svc_talk_to(c.id, c.type == CONTACT_PRIVATE, UI_TALK_TEMPORARY);
+}
+
 // --- settings: the K5's three columns, Groups | Setting | Config ---
 
 typedef enum {
@@ -1055,7 +1084,7 @@ static void item_change(uint8_t it, int dir)
 	bool aprs_changed = true;
 #endif
 	switch (it) {
-	case I_MODE: radio_req_mode(c->mode == RADIO_MODE_DMR ? RADIO_MODE_FM : RADIO_MODE_DMR); break;
+	case I_MODE: set_mode(c->mode == RADIO_MODE_DMR ? RADIO_MODE_FM : RADIO_MODE_DMR); break;
 	case I_POWER: radio_req_power((int8_t)dir); break;
 	case I_SQL: radio_req_squelch((int8_t)dir); break;
 	case I_BW: radio_req_bandwidth(c->bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K); break;
@@ -1077,9 +1106,9 @@ static void item_change(uint8_t it, int dir)
 		radio_req_tone(it == I_RXTONE ? RADIO_TONE_RX : RADIO_TONE_TX, t);
 		break;
 	}
-	case I_CC: radio_req_dmr_color_code((uint8_t)((V->dmr.cc + 16 + dir) % 16)); break;
-	case I_TS: radio_req_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1); break;
-	case I_HEARALL: radio_req_dmr_hear_all(!V->dmr.hear_all_latch); break;
+	case I_CC: ui_svc_dmr_color_code((uint8_t)((V->dmr.cc + 16 + dir) % 16)); break;
+	case I_TS: ui_svc_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1); break;
+	case I_HEARALL: ui_svc_hear_all(!V->dmr.hear_all_latch); break;
 	case I_PROFILE: profile_slot = (uint8_t)((profile_slot + 6 + dir) % 6); break;
 	case I_MSGFMT: set(UI_SET_MSG_FORMAT, list_step(V_MSGFMT, 4, ui_svc_setting_get(UI_SET_MSG_FORMAT), dir)); break;
 	case I_PERMIT: set(UI_SET_TALK_PERMIT, !ui_svc_setting_get(UI_SET_TALK_PERMIT)); break;
@@ -1245,7 +1274,7 @@ static void entry_done(void)
 	}
 	case E_TG:
 		if (n >= 1 && n <= 16777215ul)
-			radio_req_dmr_target((uint32_t)n, entry_private);
+			ui_svc_talk_to((uint32_t)n, entry_private, UI_TALK_TEMPORARY);
 		break;
 	default: break;
 	}
@@ -1255,16 +1284,16 @@ static void entry_done(void)
 static void function_key(int d)
 {
 	switch (d) {
-	case 0: radio_req_mode(is_dmr() ? RADIO_MODE_FM : RADIO_MODE_DMR); break;
+	case 0: set_mode(is_dmr() ? RADIO_MODE_FM : RADIO_MODE_DMR); break;
 	case 1: radio_req_power(1); break;
 	case 2: radio_req_bandwidth(V->ch.bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K); break;
 	case 3: radio_req_vfo(!V->vfo); break;
 	case 4: radio_req_squelch(1); break;
-	case 5: radio_req_scan(RSCAN_TOGGLE); break;
-	case 6: if (is_dmr()) radio_req_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1); break;
-	case 7: if (is_dmr()) radio_req_dmr_hear_all(!V->dmr.hear_all_latch); break;
+	case 5: ui_svc_scan(V->scan == 0); break;
+	case 6: if (is_dmr()) ui_svc_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1); break;
+	case 7: if (is_dmr()) ui_svc_hear_all(!V->dmr.hear_all_latch); break;
 	case 8: if (is_dmr()) entry_start(E_TG); break;
-	case 9: if (is_dmr()) radio_req_dmr_call_back(); break;
+	case 9: if (is_dmr()) call_back(); break;
 	default: break;
 	}
 }
@@ -1290,7 +1319,7 @@ static void key_main(const input_event_t *ev)
 		if (d >= 0)
 			function_key(d);
 		else if (a == ACT_QUICK)
-			radio_req_dmr_target_clear();
+			ui_svc_talk_to(0, false, UI_TALK_DEFAULT);
 		return;
 	}
 	if (entry != E_NONE) {
@@ -1361,7 +1390,7 @@ static void key_main(const input_event_t *ev)
 		break;
 	case ACT_CONTEXT: fn = true; break;			// F
 	case ACT_QUICK:
-	case ACT_SCAN: radio_req_scan(RSCAN_TOGGLE); break;
+	case ACT_SCAN: ui_svc_scan(V->scan == 0); break;
 	case ACT_USER_1:
 	case ACT_VFO_TOGGLE: radio_req_vfo(!V->vfo); break;
 	case ACT_USER_4:
@@ -1373,11 +1402,11 @@ static void key_main(const input_event_t *ev)
 		break;
 	case ACT_AB:
 		if (is_dmr())
-			radio_req_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1);
+			ui_svc_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1);
 		else
 			radio_req_bandwidth(V->ch.bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K);
 		break;
-	case ACT_USER_2: if (is_dmr()) radio_req_dmr_hear_all(!V->dmr.hear_all_latch); break;
+	case ACT_USER_2: if (is_dmr()) ui_svc_hear_all(!V->dmr.hear_all_latch); break;
 	case ACT_USER_3:
 	case ACT_POWER: radio_req_power(1); break;
 	case ACT_ZONE_UP:
@@ -1387,7 +1416,7 @@ static void key_main(const input_event_t *ev)
 			radio_req_zone((uint16_t)((V->zone_index + n + (a == ACT_ZONE_UP ? 1u : n - 1u)) % n));
 		break;
 	}
-	case ACT_CALL_BACK: radio_req_dmr_call_back(); break;
+	case ACT_CALL_BACK: call_back(); break;
 	default: break;
 	}
 }
@@ -1494,7 +1523,7 @@ static void key_lists(const input_event_t *ev)
 			scr = S_READ;
 		break;
 	case S_CONTACTS:
-		radio_req_dmr_contact((uint16_t)(list_sel + 1u));
+		talk_to_contact((uint16_t)(list_sel + 1u));
 		scr = S_MAIN;
 		break;
 	case S_ZONES:

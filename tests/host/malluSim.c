@@ -11,12 +11,22 @@
 #include "sim/ui_sim.h"
 #include "ui/ui_nav.h"
 #include "ui/ui_app.h"
+#include "ui/ui_svc.h"
 
 // What the simulator reads of RadioFoundry's own front end, which this build leaves out
 ui_state_t ui_st;
 const radio_view_t *ui_view(void) { return sim_view(); }
 void ui_push(uint8_t scr, uint16_t arg) { (void)scr; (void)arg; }
 void ui_apply_setting(uint8_t id, int32_t v) { (void)id; (void)v; }
+// The firmware's (ui_svc_storage.c, core/input) that the simulator has no stand-in for
+bool ui_svc_id_profile_get(uint8_t slot, uint32_t *id, char call[CODEPLUG_RADIO_NAME_LEN + 1])
+{
+	*id = slot == 0 ? 2621234u : 0u;
+	snprintf(call, CODEPLUG_RADIO_NAME_LEN + 1, "%s", slot == 0 ? "DL1ABC" : "");
+	return true;
+}
+bool ui_svc_id_profile_use(uint32_t id, const char *call) { (void)id; (void)call; return true; }
+uint32_t input_idle_ms(void) { return 0; }
 
 static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "01-splash", "splash", NULL },
