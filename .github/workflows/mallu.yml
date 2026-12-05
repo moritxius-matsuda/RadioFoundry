@@ -26,6 +26,15 @@ jobs:
         run: |
           make -C tests/host -j4 k5smsTest aprsTest aprsRadioTest radioCoreTestAprs settingsTest
           cd tests/host && ./k5smsTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs && ./settingsTest
+      - name: mallu screens (the K5 front end in the simulator)
+        run: |
+          make -C tests/host -j4 malluSim
+          cd tests/host && ./malluSim out/mallu
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        if: always()
+        with:
+          name: mallu-screens
+          path: tests/host/out/mallu
 
   dm1701:
     runs-on: ubuntu-24.04

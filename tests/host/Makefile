@@ -788,6 +788,12 @@ UI_LANG_FLAG := $(if $(UI_LANG),-DCONFIG_LANG_$(shell echo '$(UI_LANG)' | tr a-z
 uiSim: uiSim.c $(UIDEPS) $(CJK)
 	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_SATELLITE_TLE=1 -o $@ uiSim.c $(UIAPP) $(CJK) -lz
 
+# The mallu front end (core/ui/ui_mallu.c) in the simulator, without RadioFoundry's screens: malluSim renders its
+# scenes on the DM-1701's panel (out/mallu/*.png)
+MALLUSRC := $(filter-out $(addprefix $(CORE)/ui/,ui_app.c ui_menus.c ui_find.c ui_aprs.c ui_position.c ui_gps.c 	ui_satellite.c ui_dual.c ui_screens.c),$(UIAPP)) $(CORE)/ui/ui_mallu.c
+malluSim: malluSim.c $(UIDEPS) $(CORE)/ui/ui_mallu.c
+	$(CC) $(UIFLAGS) -DCONFIG_UI_MALLU=1 -o $@ malluSim.c $(MALLUSRC) -lz
+
 # The beep reel (tools/beep_reel.py). BEEP_DIR picks the beep.c and beep.h to build with, so CI can build the base
 # commit's beeps for a before and after comparison. We copy that beep.h into out/beep/radio/ and put out/beep first on
 # the include path, so beep.c and beepReel.c both use it instead of core/radio/beep.h, and beep_names.awk makes the

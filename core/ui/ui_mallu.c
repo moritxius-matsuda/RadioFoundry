@@ -243,24 +243,26 @@ static void draw_meter(void)
 	const int16_t rssi = is_dmr() && V->dmr.state == RDMR_RX && V->dmr.rssi_dbm != 0 ? V->dmr.rssi_dbm : V->rssi_dbm;
 	const int level = tx ? 0 : s_unit(rssi);
 	const int y = 77;
+	// 9 S units and two +20 dB steps twice as wide: 13 slots across the panel
+	const int slot = (W - 2) / 13;
 	char d[2] = "0";
 	for (int i = 0; i < 9; i++) {
-		const int x = 2 + i * 12;
+		const int x = 1 + i * slot;
 		d[0] = (char)('1' + i);
-		text(TINY, x + 3, y, d, false);
+		text(TINY, x + (slot - 6) / 2, y, d, false);
 		if (level >= i + 1)
-			fill(x, y + 9, 10, 4, true);
+			fill(x, y + 9, slot - 2, 4, true);
 		else
-			fill(x, y + 12, 10, 1, true);
+			fill(x, y + 12, slot - 2, 1, true);
 	}
 	static const char *const PLUS[] = { "+20", "+40" };
 	for (int i = 0; i < 2; i++) {
-		const int x = 112 + i * 23;
-		text(TINY, x + 2, y, PLUS[i], false);
+		const int x = 1 + (9 + i * 2) * slot;
+		text(TINY, x + (2 * slot - 17) / 2, y, PLUS[i], false);
 		if (!tx && rssi >= -73 + i * 20)
-			fill(x, y + 9, 20, 4, true);
+			fill(x, y + 9, 2 * slot - 2, 4, true);
 		else
-			fill(x, y + 12, 20, 1, true);
+			fill(x, y + 12, 2 * slot - 2, 1, true);
 	}
 }
 

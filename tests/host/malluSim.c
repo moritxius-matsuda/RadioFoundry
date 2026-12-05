@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
+// The mallu front end (core/ui/ui_mallu.c, CONFIG_UI_MALLU) in the UI simulator: each scene is a key script on the
+// DM-1701's panel, rendered to a PNG. It fails when a script fails (a key the map lacks, a screen that isn't reached).
+//
+//   ./malluSim [DIR]	PNGs into DIR (default out/mallu)
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include "sim/ui_sim.h"
+#include "ui_nav.h"
+#include "ui_app.h"
+
+// What the simulator reads of RadioFoundry's own front end, which this build leaves out
+ui_state_t ui_st;
+const radio_view_t *ui_view(void) { return sim_view(); }
+void ui_push(uint8_t scr, uint16_t arg) { (void)scr; (void)arg; }
+void ui_apply_setting(uint8_t id, int32_t v) { (void)id; (void)v; }
+
+static const struct { const char *name, *script, *screen; } scenes[] = {
+	{ "01-splash", "splash", NULL },
+	{ "02-main-fm", "", "home" },
+	{ "03-main-dmr", "up up", "home" },
+	{ "04-main-dmr-call", "up up rx:2621234,262,g,DL1ABC_Moritz", "home" },
+	{ "05-main-f", "ctx", "home" },
+	{ "06-main-tg-entry", "up up ctx 8 2 6 2 3", "home" },
+	{ "07-launcher", "ok", "launcher" },
+	{ "08-launcher-3", "ok down down", "launcher" },
+	{ "09-settings", "long:ok", "settings" },
+	{ "10-settings-radio", "long:ok ok", "settings" },
+	{ "11-settings-dmr", "up up long:ok down ok", "settings" },
+	{ "12-settings-value", "long:ok down ok down ok", "settings" },
+	{ "13-sms", "ok ok", "sms" },
+	{ "14-popup", "msg:2621234,Hello_from_the_K5_world", "home" },
+	{ "15-inbox", "msg:2621234,Hello_from_the_K5_world msg:2629999,Second_one back ok ok down ok", "inbox" },
+	{ "16-read", "msg:2621234,Hello_from_the_K5_world,_this_is_a_longer_text_to_wrap back ok ok down ok ok", "message" },
+	{ "17-write", "ok ok ok 2 6 2 1 2 3 4 ok 4 4 3 3 5 5 5 5 5 5 6 6 6", "write" },
+	{ "18-contacts", "ok 3", "contacts" },
+	{ "19-zones", "ok 4", "zones" },
+	{ "20-channels", "ok 5", "channels" },
+	{ "21-locked", "long:ctx", "home" },
+	{ "22-alert", "alert:2621234,DL1ABC", "home" },
+};
+
+int main(int argc, char **argv)
+{
+	const char *dir = argc > 1 ? argv[1] : "out/mallu";
+	mkdir("out", 0755);
+	mkdir(dir, 0755);
+	const sim_geom_t *g = sim_geom_find("160x120i5");
+	if (g == NULL) {
+		fprintf(stderr, "no 160x120i5 geometry\n");
+		return 1;
+	}
+	int fails = 0;
+	for (size_t i = 0; i < sizeof scenes / sizeof scenes[0]; i++) {
+		char err[256] = "", path[512];
+		sim_reset(g, SIM_MAP_K);
+		if (!sim_run(scenes[i].script, err, sizeof err)) {
+			fprintf(stderr, "%s: %s\n", scenes[i].name, err);
+			fails++;
+			continue;
+		}
+		ui_app_status_t st;
+		ui_app_status(&st);
+		if (scenes[i].screen != NULL && strcmp(st.screen, scenes[i].screen) != 0) {
+			fprintf(stderr, "%s: screen %s, expected %s\n", scenes[i].name, st.screen, scenes[i].screen);
+			fails++;
+		}
+		if (strcmp(scenes[i].name, "01-splash") != 0)
+			ui_app_draw();
+		snprintf(path, sizeof path, "%s/%s.png", dir, scenes[i].name);
+		if (!sim_save_png(path, 3)) {
+			fprintf(stderr, "%s: can't write %s\n", scenes[i].name, path);
+			fails++;
+		}
+	}
+	printf("malluSim: %zu scenes, %d failed\n", sizeof scenes / sizeof scenes[0], fails);
+	return fails != 0;
+}
