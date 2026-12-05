@@ -452,6 +452,8 @@ static void draw_main(void)
 
 // --- popup over any screen ---
 
+static int wrap(const char *s, int cols, const char **start, uint8_t *len, int max);
+
 static void draw_popup(void)
 {
 	const int x = 6, y = 30, w = W - 12, h = 54;
@@ -460,22 +462,17 @@ static void draw_popup(void)
 	frame(x + 1, y + 1, w - 2, h - 2);
 	fill(x + 2, y + 2, w - 4, 13, true);
 	centered(SMALL, x, w, y + 3, pop_title, true);
-	// two lines of the text
-	char l1[28], l2[28];
-	size_t n = strlen(pop_text), per = (size_t)((w - 8) / 6);
-	if (per > sizeof l1 - 1)
-		per = sizeof l1 - 1;
-	size_t n1 = n < per ? n : per;
-	memcpy(l1, pop_text, n1);
-	l1[n1] = 0;
-	l2[0] = 0;
-	if (n > per) {
-		size_t n2 = n - per < per ? n - per : per;
-		memcpy(l2, pop_text + per, n2);
-		l2[n2] = 0;
+	// two lines of the text, broken at spaces
+	const char *st[2];
+	uint8_t ln[2];
+	const int n = wrap(pop_text, (w - 8) / 6, st, ln, 2);
+	for (int i = 0; i < n; i++) {
+		char l[28];
+		const size_t k = ln[i] < sizeof l - 1 ? ln[i] : sizeof l - 1;
+		memcpy(l, st[i], k);
+		l[k] = 0;
+		text(SMALL, x + 4, y + 19 + i * 13, l, false);
 	}
-	text(SMALL, x + 4, y + 19, l1, false);
-	text(SMALL, x + 4, y + 32, l2, false);
 	centered(TINY, x, w, y + h - 10, "EXIT = OK", false);
 }
 
@@ -925,7 +922,7 @@ typedef enum {
 
 static const char *const ITEM_NAMES[I_COUNT] = {
 	"Mode", "TX power", "Squelch", "Bandwidth", "VFO step", "TX timeout", "Mic gain", "RX tone", "TX tone",
-	"Color code", "Timeslot", "Hear all", "My ID", "ID profile", "SMS format", "Talk permit", "Reply win",
+	"Color code", "Timeslot", "Hear all", "My ID", "ID profile", "SMS format", "TX permit", "Reply win",
 	"K5 receive", "K5 speed", "Digipeater", "For others", "Call via",
 	"Beacon", "APRS RX", "SSID", "Send now",
 	"Brightness", "Light off",
