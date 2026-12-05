@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // APRS on FM (aprs.h, aprs_int.h): everything AX.25. Who we are (the callsign), the frame queue and the AFSK jobs the
 // radio core sends, our packets (position, status, messages with acks), the KISS TNC and APRS-IS lines on the host
 // port, and receive (the demodulator, station list, messages to us, digipeater, iGate). Built with CONFIG_APRS_AFSK;
@@ -13,6 +14,7 @@
 #include "board.h"
 #if CONFIG_APRS_RX
 #include "usbaudio/audio_mux.h"
+#include "aprs/k5sms.h"
 #endif
 #include "settings/settings.h"
 
@@ -599,11 +601,47 @@ void aprs_ax25_view(aprs_view_t *v)
 #endif
 }
 
+#if CONFIG_APRS_RX
+// A K5 SMS (k5sms.h) for us or for everyone: into the message list with the APRS ones. Its message number "K5" marks
+// it, so a reply goes back the same way (radio task)
+static void k5_inbox(const char *from, const char *text, bool to_all, uint32_t now_ms)
+{
+	LOCK();
+	if (aprs_s.nmsg < APRS_MESSAGES) {
+		aprs_s.nmsg++;
+	}
+	memmove(&aprs_s.msgs[1], &aprs_s.msgs[0], (size_t)(aprs_s.nmsg - 1u) * sizeof(aprs_msg_t));
+	aprs_msg_t *m = &aprs_s.msgs[0];
+	memset(m, 0, sizeof(*m));
+	for (size_t i = 0; from[i] != '\0' && i < sizeof(m->from) - 1u; i++) {
+		m->from[i] = from[i];
+	}
+	size_t n = 0;
+	if (to_all) {
+		memcpy(m->text, "[ALL] ", 6);
+		n = 6;
+	}
+	for (; *text != '\0' && n < sizeof(m->text) - 1u; text++) {
+		m->text[n++] = *text;
+	}
+	memcpy(m->msgno, APRS_MSGNO_K5, sizeof(APRS_MSGNO_K5));
+	m->ms = now_ms;
+	aprs_s.v.msg_serial++;
+	aprs_s.v.last_msg_ms = now_ms;
+	memcpy(aprs_s.v.last_msg_from, m->from, sizeof(aprs_s.v.last_msg_from));
+	aprs_changed();
+	UNLOCK();
+}
+#endif
+
 void aprs_ax25_init(uint32_t now_ms)
 {
 	aprs_s.host_tokens = HOST_BURST;
 	aprs_s.host_refill_ms = now_ms;
 	aprs_s.msg_seq = (uint16_t)(now_ms % 900u);
+#if CONFIG_APRS_RX
+	k5sms_init(k5_inbox);
+#endif
 }
 
 void aprs_ax25_poll(uint32_t now_ms)
@@ -984,6 +1022,7 @@ void aprs_rx_release(void)
 	if (!aprs_s.rx_running) {
 		return;
 	}
+	k5sms_rx_stop();
 	if (rx_by_board()) {
 		if (board.afsk->rx_stop != NULL) {
 			board.afsk->rx_stop();
@@ -1009,8 +1048,12 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 {
 	const hal_afsk_t *h = board.afsk;
 	bool own = rx_by_board();
-	bool want = aprs_s.cfg.rx_on && r->fm_rx && r->rx_hz != 0 && r->rx_hz == aprs_cfg_freq(&aprs_s.cfg) &&
-		    (own || rx_by_stream());
+	bool want_aprs = aprs_s.cfg.rx_on && r->fm_rx && r->rx_hz != 0 && r->rx_hz == aprs_cfg_freq(&aprs_s.cfg) &&
+			 (own || rx_by_stream());
+	// K5 SMS (DTMF) on whatever FM channel the radio is on, when turned on
+	bool want_k5 = aprs_s.cfg.k5sms && r->fm_rx && (own || rx_by_stream());
+	bool want = want_aprs || want_k5;
+	k5sms_tick(aprs_s.me_ok ? aprs_s.me.call : "", now_ms);
 	// The wait only after a refusal: an old rx_retry_ms compared 24.8 days later would read as in the future
 	if (want && !aprs_s.rx_running && (!aprs_s.rx_retry_wait || (int32_t)(now_ms - aprs_s.rx_retry_ms) >= 0)) {
 		aprs_s.rx_peak = 0;
@@ -1023,6 +1066,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 		}
 		aprs_s.rx_running = ok;
 		aprs_s.rx_retry_wait = !ok;
+		if (ok) {
+			k5sms_rx_start(own ? h->rx_rate_hz : 8000u);
+		}
 		if (!ok) {
 			aprs_s.rx_start_fails++;
 			aprs_s.rx_retry_ms = now_ms + RX_RETRY_MS;
@@ -1037,14 +1083,20 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 		int16_t buf[64];	// 8 ms at 8 kHz; the mux's audio is read in place
 		uint16_t k;
 		while ((k = h->rx_read(buf, (uint16_t)(sizeof(buf) / sizeof(buf[0])))) != 0) {
-			aprs_rx_audio(buf, k, now_ms);
+			if (want_aprs) {
+				aprs_rx_audio(buf, k, now_ms);
+			}
+			k5sms_rx_audio(buf, k, now_ms);
 		}
 	} else if (aprs_s.rx_running) {
 		const int16_t *pcm;
 		uint32_t k;
 		while ((k = audio_mux_aprs_peek(&pcm)) != 0) {
 			k = k < RX_SPAN ? k : RX_SPAN;	// the writer gets the space back a span at a time, as before
-			aprs_rx_audio(pcm, k, now_ms);
+			if (want_aprs) {
+				aprs_rx_audio(pcm, k, now_ms);
+			}
+			k5sms_rx_audio(pcm, k, now_ms);
 			audio_mux_aprs_consume(k);
 		}
 	}

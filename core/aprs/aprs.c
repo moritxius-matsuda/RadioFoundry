@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The APRS engine (aprs.h): the settings, the beacon triggers and the view. What a beacon is sent with is a backend's:
 // AX.25 / AFSK on FM (aprs_ax25.c, CONFIG_APRS_AFSK) and position reports over DMR (aprs_dmr.c, CONFIG_APRS_DMR);
 // either works without the other. The state and its lock are in aprs_int.h. Settings and codeplug reads take the
@@ -63,6 +64,7 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
 	c->dmr_udt = (f2 & SETTINGS_APRS2_DMR_UDT) != 0;
 	c->to_is = (f2 & SETTINGS_APRS2_TO_IS) != 0;
 	c->mute = (f2 & SETTINGS_APRS2_MUTE) != 0;
+	c->k5sms = (f2 & SETTINGS_APRS2_K5SMS) != 0;
 	c->region = s->aprs_region < APRS_REGION_COUNT ? s->aprs_region : APRS_REGION_NA;
 	c->ssid = s->aprs_ssid <= 15 ? s->aprs_ssid : APRS_SSID_DEFAULT;
 	c->freq_hz = s->aprs_freq_hz;
@@ -98,7 +100,7 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
 	s->aprs_flags2 = (uint8_t)((c->igate ? SETTINGS_APRS2_IGATE : 0) | (c->igate_tx ? SETTINGS_APRS2_IGATE_TX : 0) |
 				   (c->messaging ? SETTINGS_APRS2_MESSAGING : 0) |
 				   (c->dmr_udt ? SETTINGS_APRS2_DMR_UDT : 0) | (c->to_is ? SETTINGS_APRS2_TO_IS : 0) |
-				   (c->mute ? SETTINGS_APRS2_MUTE : 0) |
+				   (c->mute ? SETTINGS_APRS2_MUTE : 0) | (c->k5sms ? SETTINGS_APRS2_K5SMS : 0) |
 				   (s->aprs_flags2 & SETTINGS_APRS2_DMR_GPS));
 	s->aprs_region = c->region;
 	s->aprs_ssid = c->ssid;

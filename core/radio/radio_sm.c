@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The radio core's state machine: channel / zone / VFO selection, software squelch, PTT checks and the TX timer,
 // and the everyday features around them (docs/spec/radio-features.md): scan, busy channel lockout, roger beep and
 // 1750 Hz burst, VOX, beeps, the battery monitor and receiver battery saving.
@@ -5993,7 +5994,11 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
 
 static bool aprs_can_start(const radio_sm_t *sm)
 {
-	if (sm->aprs_phase != APRS_RF_OFF || sm->ptt || sm->hotspot || (sm->view.state != RS_IDLE && !(sm->view.state == RS_RX && bcast_listening(sm))) ||
+	if (sm->aprs_phase != APRS_RF_OFF || sm->ptt || sm->hotspot ||
+#if CONFIG_APRS_RX
+	    sm->k5_phase != 0 ||
+#endif
+	    (sm->view.state != RS_IDLE && !(sm->view.state == RS_RX && bcast_listening(sm))) ||
 	    sm->view.monitor || sm->power_off_req || sm->set.tx_inhibit || sm->batt.level == BATT_CRITICAL || board.afsk == NULL ||
 	    board.afsk->tx_start == NULL) {
 		return false;
@@ -6085,8 +6090,104 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
 #endif
 }
 
+#if CONFIG_APRS_RX
+// --- K5 SMS (core/aprs/k5sms.h): a packet as DTMF digits on the user's FM channel, with its CTCSS / DCS ---
+
+enum { K5_OFF, K5_KEYUP, K5_TONE, K5_GAP, K5_TAIL };
+
+static void k5_end(radio_sm_t *sm, bool sent, uint32_t now_ms)
+{
+	if (sm->k5_phase == K5_OFF) {
+		return;
+	}
+	if (sm->k5_phase != K5_KEYUP) {
+		board.radio->tx_dtmf(0);
+	}
+	board.radio->tx_off();
+	sm->tx_end_ms = now_ms;
+	sm->k5_phase = K5_OFF;
+	sm->view.state = RS_IDLE;
+	k5sms_tx_done(sent, now_ms);
+	tune(sm, now_ms);
+	outputs(sm);
+	changed(sm);
+}
+
+static void k5_start(radio_sm_t *sm, uint32_t now_ms)
+{
+	const channel_t *ch = &sm->view.ch;
+	if (board.radio->tx_dtmf == NULL || ch->mode != RADIO_MODE_FM || tx_check(sm) != TXDENY_NONE) {
+		return;		// waits: a DMR or receive-only channel sends nothing
+	}
+	size_t n = k5sms_tx_take(sm->k5_digits, now_ms);
+	if (n == 0) {
+		return;
+	}
+	sm->k5_len = (uint8_t)n;
+	sm->k5_next = 0;
+	sm->k5_phase = K5_KEYUP;
+	sm->k5_ms = now_ms;
+	sm->view.state = RS_TX;
+	sm->view.tx_auto = true;
+	sm->view.last_tx_ms = now_ms != 0 ? now_ms : 1;
+	sm->view.tx_deny = TXDENY_NONE;
+	outputs(sm);
+	changed(sm);
+	if (!key_tx(sm, ch->tx_hz, (radio_bw_t)ch->bw, sm->view.power, &ch->tx_tone)) {
+		k5_end(sm, false, now_ms);
+	}
+}
+
+// Every poll while it goes out
+static void k5_service(radio_sm_t *sm, uint32_t now_ms)
+{
+	uint32_t dt = now_ms - sm->k5_ms;
+	switch (sm->k5_phase) {
+	case K5_KEYUP:
+		if (dt >= K5SMS_KEYUP_MS) {
+			sm->k5_phase = K5_GAP;
+			sm->k5_ms = now_ms - K5SMS_GAP_MS;
+		}
+		break;
+	case K5_TONE:
+		if (dt >= K5SMS_TONE_MS) {
+			board.radio->tx_dtmf(0);
+			sm->k5_phase = K5_GAP;
+			sm->k5_ms = now_ms;
+		}
+		break;
+	case K5_GAP:
+		if (dt < K5SMS_GAP_MS) {
+			break;
+		}
+		if (sm->k5_next >= sm->k5_len) {
+			sm->k5_phase = K5_TAIL;
+			sm->k5_ms = now_ms;
+			break;
+		}
+		if (!board.radio->tx_dtmf(sm->k5_digits[sm->k5_next++])) {
+			k5_end(sm, false, now_ms);
+			break;
+		}
+		sm->k5_phase = K5_TONE;
+		sm->k5_ms = now_ms;
+		break;
+	case K5_TAIL:
+		if (dt >= K5SMS_TAIL_MS) {
+			k5_end(sm, true, now_ms);
+		}
+		break;
+	default:
+		break;
+	}
+}
+#endif
+
 static void aprs_rf_abort(radio_sm_t *sm, uint32_t now_ms)
 {
+#if CONFIG_APRS_RX
+	k5_end(sm, false, now_ms);	// PTT or the user's request: a K5 SMS gives way as APRS does (tried again later)
+#endif
 	aprs_rf_end(sm, APRS_RF_ABORTED, now_ms);
 }
 
@@ -6210,6 +6311,11 @@ static void aprs_poll(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_APRS_AFSK
 	if (r.can_rf && aprs_rf_pending()) {
 		aprs_rf_start(sm, now_ms);
+	}
+#endif
+#if CONFIG_APRS_RX
+	if (sm->aprs_phase == APRS_RF_OFF && aprs_can_start(sm) && k5sms_tx_pending(now_ms)) {
+		k5_start(sm, now_ms);
 	}
 #endif
 }
@@ -10086,6 +10192,13 @@ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
 #if CONFIG_APRS_AFSK
 	if (sm->aprs_phase != APRS_RF_OFF) {
 		aprs_rf_service(sm, &st, now_ms);	// on the APRS frequency: no squelch, scan or time-out here
+		outputs(sm);
+		return;
+	}
+#endif
+#if CONFIG_APRS_RX
+	if (sm->k5_phase != K5_OFF) {
+		k5_service(sm, now_ms);		// a K5 SMS on the channel: no squelch, scan or time-out here
 		outputs(sm);
 		return;
 	}

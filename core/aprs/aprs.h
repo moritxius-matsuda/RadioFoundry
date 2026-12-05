@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The APRS engine (docs/spec/aprs.md): who we are, where we are, when to beacon, what to send, and what was heard.
 // It runs in the radio task (aprs_tick from radio_sm_poll); the radio core does the RF part of a transmission
 // (aprs_rf_*: CSMA on the APRS frequency, keying, back to the user's channel). The UI, the debug link and the host
@@ -76,6 +77,7 @@ typedef struct {
 	bool igate_tx;		// APRS-IS -> RF
 	uint8_t digi;		// aprs_digi_mode_t
 	bool mute;		// the speaker stays off on the APRS frequency in FM; decoding goes on, Monitor plays it
+	bool k5sms;		// listen for K5 SMS (DTMF, k5sms.h) on the FM channel in use; keeps the receiver awake
 } aprs_cfg_t;	// where our position comes from and its ambiguity: the position service's settings (position.h)
 
 void aprs_cfg_default(aprs_cfg_t *c);
@@ -222,6 +224,10 @@ bool aprs_send_now(void);
 // Message options. Position appends a coordinate snapshot to the text; ACK adds a message number and retries.
 #define APRS_MSG_ACK		0x01u
 #define APRS_MSG_POSITION	0x02u
+// Send as a K5 SMS (DTMF on the current FM channel, k5sms.h) instead of APRS; acks and retries always
+#define APRS_MSG_K5		0x04u
+// The message number of a received K5 SMS in the message list (aprs_msg_t.msgno)
+#define APRS_MSGNO_K5		"K5"
 #if CONFIG_APRS_RX
 uint8_t aprs_station_count(void);
 bool aprs_station(uint8_t i, aprs_station_t *out);	// 0 = most recent

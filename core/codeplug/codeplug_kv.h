@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The codeplug settings area (docs/spec/codeplug-settings.md): keyed values in one sector of the open-firmware EEPROM
 // image, for settings the open-firmware layout has no field for. Every call takes storage_lock, so any task may call
 #ifndef RFOUNDRY_CODEPLUG_KV_H
@@ -39,6 +40,10 @@
 #define CODEPLUG_KEY_TLIST	0x1800u		// receive lists of call targets (0x1800-0x18FF)
 #define CODEPLUG_KEY_TRAFFIC	0x1900u		// traffic keys, each a system's (0x1900-0x1CFF)
 #define CODEPLUG_KEY_ZONE_TAG	0x1D00u		// reserved: per-zone mode records, 0x1D00 + zone (0x1D00-0x1DFF)
+// Own ID profiles (Settings > My radio): record n = 0x1E00 + n, the DMR ID (u32, little endian) then the callsign
+// (up to CODEPLUG_RADIO_NAME_LEN bytes, no terminator). Picking one writes both as the radio's own
+#define CODEPLUG_KEY_ID_PROFILE	0x1E00u		// 0x1E00-0x1E0F
+#define CODEPLUG_ID_PROFILES	6u
 
 // How a key's value is encoded (docs/spec/codeplug-settings.md 3.1): the encoding, never a width. A type is never
 // redefined, only grown by appending bytes

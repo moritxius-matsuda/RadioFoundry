@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // Home, quick settings and the boot splash, laid out from the display size (docs/ux/information-architecture.md 3, 5;
 // docs/ux/wireframes). Regions top to bottom: status strip, place, talk target, activity, hint row.
 #include <string.h>
@@ -40,7 +41,8 @@ static void accent_apply(void)
 	ui_col.chnum = ui_col.dim;
 	if (!CONFIG_UI_COLOR)
 		return;
-	if (ui_theme == UI_THEME_NIGHT) {
+	if (ui_theme == UI_THEME_NIGHT || (ui_theme == UI_THEME_DARK && ui_accent == UI_ACCENT_DEFAULT)) {
+		// Night, and mallu's own: everything one ink, the strip and the focus inverse
 		ui_col.strip_bg = ui_col.focus = ui_col.chnum = ui_col.fg;
 		ui_col.strip_warn = ui_col.focus_fg = ui_col.bg;
 		return;
@@ -87,6 +89,9 @@ static void accent_apply(void)
 #define NIGHT_R3	RGB565(176, 0, 0)
 #define NIGHT_R2	RGB565(112, 0, 0)
 #define NIGHT_R1	RGB565(56, 0, 0)
+// mallu's LCD: the glass and the ink
+#define MALLU_GLASS	RGB565(184, 196, 160)
+#define MALLU_INK	RGB565(24, 32, 20)
 
 void ui_theme_set(uint8_t theme)
 {
@@ -137,17 +142,19 @@ void ui_theme_set(uint8_t theme)
 		ui_col.hint_bg = RGB565(0, 0, 0);
 		ui_col.priv = RGB565(0, 255, 255);
 	} else {
-		ui_col.bg = RGB565(0, 0, 0);
-		ui_col.fg = RGB565(255, 255, 255);
-		ui_col.dim = RGB565(168, 168, 168);
-		ui_col.line = RGB565(72, 72, 72);
-		ui_col.tx = RGB565(224, 32, 32);
-		ui_col.rx = RGB565(40, 184, 72);
-		ui_col.warn = RGB565(240, 168, 0);
-		ui_col.idle = RGB565(96, 96, 96);
-		ui_col.focus = RGB565(32, 96, 200);
-		ui_col.hint_bg = RGB565(32, 32, 32);
-		ui_col.priv = RGB565(64, 140, 255);
+		// mallu (the theme's first slot, the default): the look of the mallu firmware on a monochrome LCD, dark
+		// ink on the pale green-gray glass. Meanings stay in the words and in inverse video, as on that LCD: TX,
+		// RX and warnings are ink, pills and the focus are inverse (ink background, glass-colored text)
+		ui_col.bg = MALLU_GLASS;
+		ui_col.fg = ui_col.line = ui_col.tx = ui_col.rx = ui_col.warn = ui_col.priv = MALLU_INK;
+		ui_col.dim = RGB565(72, 84, 60);
+		ui_col.idle = RGB565(72, 84, 60);
+		ui_col.focus = MALLU_INK;
+		ui_col.hint_bg = MALLU_GLASS;
+		ui_col.pill_fg = ui_col.pill_dark_fg = MALLU_GLASS;
+		ui_col.idle_fg = MALLU_GLASS;
+		accent_apply();
+		return;
 	}
 	ui_col.idle_fg = ui_col.pill_fg;
 	accent_apply();

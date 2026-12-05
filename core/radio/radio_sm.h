@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The radio core's state machine, without the RTOS: it takes requests and the time, polls board.radio and keeps
 // the view. radio_task.c runs it in a task; the host tests run it against a fake board.
 #ifndef RADIO_SM_H
@@ -16,6 +17,7 @@
 #include "radio/sigtone.h"	// SIG_STEPS
 #if CONFIG_APRS
 #include "aprs/aprs.h"
+#include "aprs/k5sms.h"
 #endif
 #if CONFIG_DMR_ROAMING
 #include "radio/roam.h"
@@ -613,6 +615,13 @@ typedef struct {
 	uint32_t aprs_listen_ms;	// start of the wait for a clear channel
 	uint32_t aprs_rand;		// p-persistence
 	aprs_rf_job_t aprs_job;
+#endif
+#if CONFIG_APRS_RX
+	// A K5 SMS (DTMF, core/aprs/k5sms.h) going out on the user's FM channel
+	uint8_t k5_phase;		// K5_* in radio_sm.c, 0 = none
+	uint8_t k5_next, k5_len;	// the next digit, how many
+	uint32_t k5_ms;			// start of the current phase
+	char k5_digits[K5SMS_DIGITS_MAX + 1];
 #endif
 	bool tx_no_ptt;		// on the air without PTT (a DMR data burst list): not the user's transmission, no "after PTT"
 #if CONFIG_SATELLITE_TLE

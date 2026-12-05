@@ -973,6 +973,11 @@ msgid "Mute APRS audio"
 msgstr "Silenzia APRS"
 
 #: core/ui/ui_aprs.c
+msgctxt "APRS_LABEL_K5SMS_RX"
+msgid "Receive K5 SMS"
+msgstr "Ricevi SMS K5"
+
+#: core/ui/ui_aprs.c
 msgctxt "APRS_LABEL_NMEA_ON_USB"
 msgid "NMEA on USB"
 msgstr "NMEA su USB"
@@ -1731,6 +1736,21 @@ msgstr "Richiedi conferma"
 msgctxt "MSG_LABEL_INCLUDE_POSITION"
 msgid "Include position"
 msgstr "Includi posizione"
+
+#: core/ui/ui_menus.c
+msgctxt "MSG_LABEL_SEND_AS"
+msgid "Send as"
+msgstr "Invia come"
+
+#: core/ui/ui_menus.c
+msgctxt "MSG_VALUE_K5_SMS"
+msgid "K5 SMS (DTMF)"
+msgstr "SMS K5 (DTMF)"
+
+#: core/ui/ui_menus.c
+msgctxt "MSG_VALUE_APRS"
+msgid "APRS"
+msgstr "APRS"
 
 #: core/ui/ui_menus.c
 msgctxt "TOAST_SENDING_TO"
@@ -3043,6 +3063,11 @@ msgid "USB is a serial port again"
 msgstr "USB è di nuovo una porta seriale"
 
 #: core/ui/ui_menus.c
+msgctxt "MYID_LABEL_PROFILE_EMPTY"
+msgid "Empty profile"
+msgstr "Profilo vuoto"
+
+#: core/ui/ui_menus.c
 msgctxt "MYID_LABEL_DMR_ID"
 msgid "DMR ID"
 msgstr "ID DMR"
@@ -3091,6 +3116,26 @@ msgstr "Gli ID partono da 1"
 msgctxt "MYID_TOAST_SAVED"
 msgid "DMR ID saved"
 msgstr "ID DMR salvato"
+
+#: core/ui/ui_menus.c
+msgctxt "MYID_TOAST_SET_ID_FIRST"
+msgid "Set a DMR ID first"
+msgstr "Prima un ID DMR"
+
+#: core/ui/ui_menus.c
+msgctxt "MYID_TOAST_PROFILE_SAVED"
+msgid "Profile saved"
+msgstr "Profilo salvato"
+
+#: core/ui/ui_menus.c
+msgctxt "MYID_TOAST_HOLD_TO_SAVE"
+msgid "Hold OK: save the current ID here"
+msgstr "Tieni OK: salva ID qui"
+
+#: core/ui/ui_menus.c
+msgctxt "MYID_TOAST_PROFILE_USED"
+msgid "ID switched"
+msgstr "ID cambiato"
 
 #: core/ui/ui_menus.c
 msgctxt "WHY_TYPING_NOT_IN_BUILD"
@@ -3618,9 +3663,9 @@ msgid "Never"
 msgstr "Mai"
 
 #: core/ui/ui_menus.c
-msgctxt "SET_VALUE_THEME_DARK"
-msgid "Dark"
-msgstr "Scuro"
+msgctxt "SET_VALUE_THEME_MALLU"
+msgid "mallu LCD"
+msgstr "mallu LCD"
 
 #: core/ui/ui_menus.c
 msgctxt "SET_VALUE_THEME_LIGHT"

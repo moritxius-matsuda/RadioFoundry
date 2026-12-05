@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The list screens and the screen table (information-architecture.md 4, 6, 8): the Hub with its six destinations,
 // actions on a station, Contacts, Messages, Recent, Channels, Tools, Settings grouped by intent, the talk target
 // picker, information pages and the one confirmation (factory reset, P7).
@@ -414,6 +415,18 @@ static char aprs_to[AX25_CALL_LEN + 4];
 static char aprs_compose_to[AX25_CALL_LEN + 4];
 static uint8_t aprs_message_flags;
 static bool aprs_composing;
+static bool compose_k5_next;	// the composer opens set to K5 SMS (a reply to one)
+#if CONFIG_APRS_RX
+#define COMPOSE_APRS_ROWS	4u	// to, ack, position, send as
+#else
+#define COMPOSE_APRS_ROWS	3u
+#endif
+
+// A reply goes back the way the message came: K5 SMS or APRS
+static inline uint8_t reply_flags(const aprs_msg_t *m)
+{
+	return (uint8_t)(APRS_MSG_ACK | (strcmp(m->msgno, APRS_MSGNO_K5) == 0 ? APRS_MSG_K5 : 0u));
+}
 #if CONFIG_APRS_AFSK
 static void ui_text_open_to(char *target, uint8_t max);
 #endif
@@ -428,7 +441,7 @@ void ui_aprs_compose(const char *call)
 	ui_push(SCR_COMPOSE, 1);
 }
 
-static uint16_t compose_count(void) { return CANNED_N + 1u + (compose_aprs() ? 3u : 0u); }
+static uint16_t compose_count(void) { return CANNED_N + 1u + (compose_aprs() ? COMPOSE_APRS_ROWS : 0u); }
 
 static void compose_item(uint16_t i, ui_item_t *it)
 {
@@ -452,10 +465,14 @@ static void compose_item(uint16_t i, ui_item_t *it)
 		str_copy(it->label, sizeof it->label, TR(MSG_LABEL_REQUEST_ACK, "Request acknowledgment"));
 		str_copy(it->value, sizeof it->value, tr((aprs_message_flags & APRS_MSG_ACK) ? TRN(VALUE_ON, "On") :
 			TRN(VALUE_OFF, "Off")));
-	} else {
+	} else if (i == CANNED_N + 2u) {
 		str_copy(it->label, sizeof it->label, TR(MSG_LABEL_INCLUDE_POSITION, "Include position"));
 		str_copy(it->value, sizeof it->value, tr((aprs_message_flags & APRS_MSG_POSITION) ?
 			TRN(VALUE_ON, "On") : TRN(VALUE_OFF, "Off")));
+	} else {
+		str_copy(it->label, sizeof it->label, TR(MSG_LABEL_SEND_AS, "Send as"));
+		str_copy(it->value, sizeof it->value, (aprs_message_flags & APRS_MSG_K5) ?
+			 TR(MSG_VALUE_K5_SMS, "K5 SMS (DTMF)") : TR(MSG_VALUE_APRS, "APRS"));
 	}
 }
 
@@ -515,7 +532,8 @@ static void compose_select(uint16_t i, bool hold)
 		ui_text_open_message(compose_aprs());
 	#endif
 	} else if (compose_aprs()) {
-		aprs_message_flags ^= i == CANNED_N + 1u ? APRS_MSG_ACK : APRS_MSG_POSITION;
+		aprs_message_flags ^= i == CANNED_N + 1u ? APRS_MSG_ACK : i == CANNED_N + 2u ? APRS_MSG_POSITION :
+				      APRS_MSG_K5;
 	}
 }
 
@@ -534,7 +552,8 @@ static void compose_enter(void)
 	aprs_composing = ui_frame()->arg == 1u;
 	str_copy(aprs_to, sizeof aprs_to, compose_aprs() ? aprs_compose_to : "");
 	aprs_compose_to[0] = 0;
-	aprs_message_flags = APRS_MSG_ACK;
+	aprs_message_flags = (uint8_t)(APRS_MSG_ACK | (compose_k5_next ? APRS_MSG_K5 : 0u));
+	compose_k5_next = false;
 }
 
 static const ui_scr_def_t compose_screen = {
@@ -880,8 +899,10 @@ static void msgs_context(uint16_t i)
 		return;
 	if (aprs) {
 		aprs_msg_t m;
-		if (ui_svc_aprs_msg((uint8_t)index, &m, false))
+		if (ui_svc_aprs_msg((uint8_t)index, &m, false)) {
+			compose_k5_next = (reply_flags(&m) & APRS_MSG_K5) != 0;
 			ui_aprs_compose(m.from);
+		}
 		return;
 	}
 	ui_target_t t;
@@ -966,7 +987,7 @@ static void msg_select(uint16_t i, bool hold)
 			aprs_msg_t m;
 			if (ui_svc_aprs_msg(message_aprs_index(), &m, false)) {
 				str_copy(aprs_to, sizeof aprs_to, m.from);
-				aprs_message_flags = APRS_MSG_ACK;
+				aprs_message_flags = reply_flags(&m);
 				send_text(tr(i == MV_REPLY_OK ? canned[0] : canned[1]), true, -1);
 			}
 		} else {
@@ -1005,8 +1026,10 @@ static void msg_context(uint16_t i)
 	(void)i;
 	if (message_aprs()) {
 		aprs_msg_t m;
-		if (ui_svc_aprs_msg(message_aprs_index(), &m, false))
+		if (ui_svc_aprs_msg(message_aprs_index(), &m, false)) {
+			compose_k5_next = (reply_flags(&m) & APRS_MSG_K5) != 0;
 			ui_aprs_compose(m.from);
+		}
 	} else {
 		ui_target_t t;
 		msg_target_of(message_index(), &t);
@@ -4919,7 +4942,14 @@ static bool dmr_id_editing;
 static uint32_t dmr_id_saved, dmr_id_serial;	// the ID just saved, shown until the codeplug's serial moves on
 #endif
 
-static uint16_t dmr_id_count(void) { return MY_COUNT; }
+#if CONFIG_DMR
+// Own ID profiles below the name rows (mallu): OK makes the profile's ID and callsign the radio's own, a long OK saves
+// the radio's current ID and name into the row
+#define MY_PROFILES	CODEPLUG_ID_PROFILES
+#else
+#define MY_PROFILES	0
+#endif
+static uint16_t dmr_id_count(void) { return MY_COUNT + MY_PROFILES; }
 #if DATA_IDS
 static void ds_forget(void);	// Data services, below
 #endif
@@ -4943,6 +4973,21 @@ static void dmr_id_item(uint16_t i, ui_item_t *it)
 	sbuf_t b;
 	sb_init(&b, it->value, sizeof it->value);
 #if CONFIG_DMR
+	if (i >= MY_COUNT) {
+		uint32_t id;
+		char call[CODEPLUG_RADIO_NAME_LEN + 1];
+		it->num = (char)('1' + (i - MY_COUNT));
+		if (ui_svc_id_profile_get((uint8_t)(i - MY_COUNT), &id, call)) {
+			str_copy(it->label, sizeof it->label, call[0] != 0 ? call : "-");
+			sb_u32(&b, id, 1);
+			if (id == (uint32_t)ui_svc_setting_get(UI_SET_DMR_ID))
+				it->flags |= UI_ITEM_TEMP;	// the one in use: dot
+		} else {
+			str_copy(it->label, sizeof it->label, TR(MYID_LABEL_PROFILE_EMPTY, "Empty profile"));
+			it->flags |= UI_ITEM_DIM;
+		}
+		return;
+	}
 	if (i == MY_ID) {
 		str_copy(it->label, sizeof it->label, TR(MYID_LABEL_DMR_ID, "DMR ID"));
 		uint32_t v = dmr_id_editing ? dmr_id_value : dmr_id_saved != 0 && codeplug_serial() == dmr_id_serial ?
@@ -5038,6 +5083,32 @@ static void dmr_id_select(uint16_t i, bool hold)
 			dmr_id_save();
 		else
 			dmr_id_begin();
+		return;
+	}
+	if (i >= MY_COUNT) {
+		uint8_t slot = (uint8_t)(i - MY_COUNT);
+		uint32_t id;
+		char call[CODEPLUG_RADIO_NAME_LEN + 1];
+		if (hold) {
+			char name[CODEPLUG_NAME_LEN + 1];
+			uint32_t own = (uint32_t)ui_svc_setting_get(UI_SET_DMR_ID);
+			ui_svc_name_get(UI_NAME_RADIO, name);
+			name[CODEPLUG_RADIO_NAME_LEN] = '\0';
+			if (own == 0)
+				ui_toast(TR(MYID_TOAST_SET_ID_FIRST, "Set a DMR ID first"));
+			else if (ui_svc_id_profile_store(slot, own, name))
+				ui_toast(TR(MYID_TOAST_PROFILE_SAVED, "Profile saved"));
+			else
+				ui_toast(TR(TOAST_SAVE_FAILED, "Couldn't save: try again"));
+		} else if (!ui_svc_id_profile_get(slot, &id, call)) {
+			ui_toast(TR(MYID_TOAST_HOLD_TO_SAVE, "Hold OK: save the current ID here"));
+		} else if (ui_svc_id_profile_use(id, call)) {
+			dmr_id_saved = id;
+			dmr_id_serial = codeplug_serial();
+			ui_toast(TR(MYID_TOAST_PROFILE_USED, "ID switched"));
+		} else {
+			ui_toast(TR(TOAST_SAVE_FAILED, "Couldn't save: try again"));
+		}
 		return;
 	}
 #endif
@@ -6609,7 +6680,7 @@ static const tr_id_t n_backlight[] = { TRX(SET_VALUE_BACKLIGHT_5S_20S, "5s/20s")
 };
 #if CONFIG_UI_COLOR
 static const int16_t v_theme[] = { UI_THEME_DARK, UI_THEME_LIGHT, UI_THEME_HIGH_CONTRAST, UI_THEME_NIGHT };
-static const tr_id_t n_theme[] = { TRN(SET_VALUE_THEME_DARK, "Dark"), TRN(SET_VALUE_THEME_LIGHT, "Light"),
+static const tr_id_t n_theme[] = { TRN(SET_VALUE_THEME_MALLU, "mallu LCD"), TRN(SET_VALUE_THEME_LIGHT, "Light"),
 	TRN(SET_VALUE_THEME_HIGH_CONTRAST, "High contrast"), TRN(SET_VALUE_THEME_NIGHT, "Night (red)") };
 static const int16_t v_accent[] = { UI_ACCENT_DEFAULT, UI_ACCENT_RED, UI_ACCENT_ORANGE, UI_ACCENT_YELLOW, UI_ACCENT_TEAL,
 				     UI_ACCENT_BLUE, UI_ACCENT_PURPLE, UI_ACCENT_PINK };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The ui_svc.h calls storage-cps answers (docs/spec/settings-store.md, core/codeplug editing):
 //   - settings: each UI setting is read from where it is kept across power cycles. The radio core's own settings
 //     (key tones, tone volume, TX timeout, backlight time, battery saver) from radio_get_settings, which the radio
@@ -837,6 +838,7 @@ static void name_job(void *ctx);
 #if CONFIG_DMR
 static void dmr_id_job(void *ctx);
 static void save_target_job(void *ctx);
+static void id_profile_job(void *ctx);
 #endif
 #if CONFIG_CONTACT_EDIT
 static void write_contact_job(void *ctx);
@@ -850,7 +852,7 @@ static void key_write_job(void *ctx);
 static void (*const cp_jobs[])(void *ctx) = {
 	save_channel_job, write_channel_job, name_job,
 #if CONFIG_DMR
-	dmr_id_job, save_target_job,
+	dmr_id_job, save_target_job, id_profile_job,
 #endif
 #if CONFIG_CONTACT_EDIT
 	write_contact_job,
@@ -1551,6 +1553,93 @@ static void name_job(void *ctx)
 	if (!ok)
 		save_failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
 }
+
+#if CONFIG_DMR
+// Own ID profiles. A read cache, filled again when the settings area may read differently (codeplug_kv_serial): the
+// list draws every row on each redraw, and each key read checks the whole area
+static struct {
+	bool valid;
+	uint8_t serial;
+	uint32_t id[CODEPLUG_ID_PROFILES];
+	char call[CODEPLUG_ID_PROFILES][CODEPLUG_RADIO_NAME_LEN + 1];
+} prof;
+
+#define PROFILE_USE	0x80u	// job.channel: make job.id / job.name the radio's own (else store in slot job.channel)
+
+bool ui_svc_id_profile_get(uint8_t slot, uint32_t *id, char call[CODEPLUG_RADIO_NAME_LEN + 1])
+{
+	if (slot >= CODEPLUG_ID_PROFILES)
+		return false;
+	if (!prof.valid || prof.serial != codeplug_kv_serial()) {
+		prof.serial = codeplug_kv_serial();
+		prof.valid = true;
+		for (uint8_t i = 0; i < CODEPLUG_ID_PROFILES; i++) {
+			uint8_t rec[4 + CODEPLUG_RADIO_NAME_LEN];
+			int n = codeplug_kv_get((uint16_t)(CODEPLUG_KEY_ID_PROFILE + i), rec, sizeof rec);
+			prof.id[i] = 0;
+			prof.call[i][0] = '\0';
+			if (n < 4)
+				continue;
+			uint32_t v = (uint32_t)rec[0] | (uint32_t)rec[1] << 8 | (uint32_t)rec[2] << 16 | (uint32_t)rec[3] << 24;
+			if (v == 0 || v > CODEPLUG_DMR_ID_MAX)
+				continue;
+			prof.id[i] = v;
+			n -= 4;
+			if (n > (int)CODEPLUG_RADIO_NAME_LEN)
+				n = CODEPLUG_RADIO_NAME_LEN;
+			memcpy(prof.call[i], rec + 4, (size_t)n);
+			prof.call[i][n] = '\0';
+		}
+	}
+	*id = prof.id[slot];
+	strcpy(call, prof.call[slot]);
+	return prof.id[slot] != 0;
+}
+
+static void id_profile_job(void *ctx)
+{
+	(void)ctx;
+	bool ok;
+	if (job.channel & PROFILE_USE) {
+		ok = codeplug_set_dmr_id(job.id) && codeplug_set_radio_name(job.name);
+	} else if (job.id == 0) {
+		ok = codeplug_kv_remove((uint16_t)(CODEPLUG_KEY_ID_PROFILE + job.channel));
+	} else {
+		uint8_t rec[4 + CODEPLUG_RADIO_NAME_LEN];
+		size_t n = strlen(job.name);
+		if (n > CODEPLUG_RADIO_NAME_LEN)
+			n = CODEPLUG_RADIO_NAME_LEN;
+		for (int i = 0; i < 4; i++)
+			rec[i] = (uint8_t)(job.id >> (8 * i));
+		memcpy(rec + 4, job.name, n);
+		ok = codeplug_kv_set((uint16_t)(CODEPLUG_KEY_ID_PROFILE + job.channel), rec, (uint16_t)(4 + n));
+	}
+	prof.valid = false;
+	if (!ok)
+		save_failed(TRN(STORE_ERR_CODEPLUG_WRITE, "Couldn't write the codeplug: not saved"));
+}
+
+static bool id_profile_post(uint8_t op, uint32_t id, const char *call)
+{
+	if (id > CODEPLUG_DMR_ID_MAX || job_busy())
+		return false;
+	job.channel = op;
+	job.id = id;
+	strncpy(job.name, call != NULL ? call : "", CODEPLUG_NAME_LEN);
+	job.name[CODEPLUG_RADIO_NAME_LEN] = '\0';
+	return cp_post(id_profile_job);
+}
+
+bool ui_svc_id_profile_store(uint8_t slot, uint32_t id, const char *call)
+{
+	return slot < CODEPLUG_ID_PROFILES && id_profile_post(slot, id, call);
+}
+
+bool ui_svc_id_profile_use(uint32_t id, const char *call)
+{
+	return id != 0 && id_profile_post(PROFILE_USE, id, call);
+}
+#endif
 
 bool ui_svc_name_set(uint8_t which, const char *text)
 {

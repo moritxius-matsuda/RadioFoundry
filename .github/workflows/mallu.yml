@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 The RadioFoundry Authors
+# Copyright (c) 2026 DF5LC (mallu)
+#
+# The mallu branch: the DM-1701 image and the host tests its changes touch (K5 SMS, APRS through the radio core).
+name: mallu
+
+on:
+  push:
+    branches: [mallu]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          submodules: false
+      - name: third_party submodules
+        run: tools/checkout-submodules.sh
+      - name: Host tests (K5 SMS, APRS, radio core with APRS)
+        run: |
+          make -C tests/host -j4 k5smsTest aprsTest aprsRadioTest radioCoreTestAprs
+          cd tests/host && ./k5smsTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs
+
+  dm1701:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          submodules: false
+      - name: third_party submodules
+        run: tools/checkout-submodules.sh
+      - name: Toolchain
+        uses: ./.github/actions/toolchain
+        with:
+          toolchain: arm
+      - name: Build
+        run: make -j4 BOARD=dm1701 2>&1 | tee build.log; test "${PIPESTATUS[0]}" = 0
+      - name: Warnings
+        run: |
+          if grep -n "warning:" build.log; then exit 1; fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9   # v7.0.2
+        with:
+          name: mallu-dm1701
+          path: |
+            build/dm1701/rfoundry_dm1701.bin
+            build.log

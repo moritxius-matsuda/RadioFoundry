@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // The UI's APRS services over core/aprs (ui_svc_aprs.h)
 #include "config.h"
 #if CONFIG_APRS
 #include "ui_svc_aprs.h"
 #include "aprs/aprs_fmt.h"
+#include "aprs/k5sms.h"
 #include "ui_svc.h"
 #include "board.h"
 #include "storage/storage.h"
@@ -47,6 +49,11 @@ bool ui_svc_aprs_send_now(void)
 
 bool ui_svc_aprs_send_message(const char *to, const char *text, uint8_t flags)
 {
+#if CONFIG_APRS_RX
+	if (flags & APRS_MSG_K5) {
+		return k5sms_send(to, text);	// DTMF on the current FM channel, to a mallu radio
+	}
+#endif
 	return aprs_send_message_opts(to, text, flags);
 }
 

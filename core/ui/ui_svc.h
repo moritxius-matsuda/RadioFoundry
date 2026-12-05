@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
+// Copyright (c) 2026 DF5LC (mallu)
 // What the UI needs from packages it doesn't own, as thin calls. ui_svc_stub.c defines every one weakly with a
 // harmless "not in this build" behavior, so the UI builds and runs alone; the owning package defines the real one
 // (a strong definition replaces the weak one at link time). docs/spec/ui.md lists who owns what.
@@ -526,6 +527,14 @@ void ui_svc_boot_text(char line1[17], char line2[17]);
 enum { UI_NAME_RADIO, UI_NAME_BOOT1, UI_NAME_BOOT2, UI_NAME_COUNT };
 void ui_svc_name_get(uint8_t which, char out[17]);
 bool ui_svc_name_set(uint8_t which, const char *text);
+#if CONFIG_DMR
+// Own ID profiles (Settings > My radio): a DMR ID with its callsign, kept in the codeplug's settings area
+// (CODEPLUG_KEY_ID_PROFILE). get reads slot n (false: empty); store writes it (id 0 empties it) and use makes the pair
+// the radio's own DMR ID and radio name. Both are storage jobs: false while another one is pending
+bool ui_svc_id_profile_get(uint8_t slot, uint32_t *id, char call[CODEPLUG_RADIO_NAME_LEN + 1]);
+bool ui_svc_id_profile_store(uint8_t slot, uint32_t id, const char *call);
+bool ui_svc_id_profile_use(uint32_t id, const char *call);
+#endif
 
 // Queue an event for the UI (copies it). False when the queue is full (the event is dropped)
 bool ui_notify(const ui_event_t *ev);
