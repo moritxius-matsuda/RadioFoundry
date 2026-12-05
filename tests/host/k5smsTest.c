@@ -185,11 +185,155 @@ static void test_engine(void)
 	CHECK(!k5sms_send("X", "too short a callsign"));
 }
 
+// What the engine sends now, as a packet
+static bool take(uint32_t now, uint8_t *q)
+{
+	char dig[K5SMS_DIGITS_MAX + 1];
+	uint8_t nib[K5SMS_DIGITS_MAX];
+	size_t n = k5sms_tx_take(dig, now);
+	for (size_t i = 0; i < n; i++)
+		nib[i] = (uint8_t)k5sms_nibble(dig[i]);
+	return n != 0 && k5sms_unpack(nib, n, q);
+}
+
+static void hear(const uint8_t *p, uint32_t now)
+{
+	char dig[K5SMS_DIGITS_MAX + 1];
+	k5sms_digits(p, dig);
+	air(dig, now);
+}
+
+// A PATH packet's text: VIA1, VIA2, hop, then the message
+static size_t path_text(char *t, const char *v1, const char *v2, uint8_t hop, const char *msg)
+{
+	memset(t, ' ', 14);
+	memcpy(t, v1, strlen(v1));
+	memcpy(&t[7], v2, strlen(v2));
+	t[14] = (char)hop;
+	memcpy(&t[15], msg, strlen(msg));
+	return 15u + strlen(msg);
+}
+
+static void test_mallu(void)
+{
+	uint8_t p[K5SMS_PACKET], q[K5SMS_PACKET];
+	char t[51], v1[8], v2[8];
+	k5sms_view_t v;
+
+	// "[VIA1,VIA2] text"
+	CHECK(k5sms_parse_path("[db0abc,DB0XYZ] hi", v1, v2) == 16 && strcmp(v1, "DB0ABC") == 0 &&
+	      strcmp(v2, "DB0XYZ") == 0);
+	CHECK(k5sms_parse_path("[DB0ABC] hi", v1, v2) == 9 && strcmp(v1, "DB0ABC") == 0 && v2[0] == '\0');
+	CHECK(k5sms_parse_path("[DB0ABC]hi", v1, v2) == 0 && v1[0] == '\0');
+	CHECK(k5sms_parse_path("[X] hi", v1, v2) == 0);
+	CHECK(k5sms_parse_path("plain", v1, v2) == 0);
+
+	// Speeds
+	k5sms_init(inbox);
+	CHECK(k5sms_tone_ms() == 70 && k5sms_gap_ms() == 60);
+	k5sms_set_opts(1);
+	CHECK(k5sms_tone_ms() == 50 && k5sms_gap_ms() == 40);
+	k5sms_set_opts(2);
+	CHECK(k5sms_tone_ms() == 100 && k5sms_gap_ms() == 100);
+	k5sms_set_opts(0);
+
+	// We send over a digipeater: a PATH packet, answered by the digipeater
+	got = 0;
+	k5sms_tick("DF5LC", 1000);
+	CHECK(k5sms_send("OK8LC", "[DB0ABC] via digi"));
+	k5sms_tick("DF5LC", 1000);
+	CHECK(take(1000, q) && q[2] == K5SMS_PATH && memcmp(&q[4], "OK8LC  ", 7) == 0 &&
+	      memcmp(&q[19], "DB0ABC        ", 14) == 0 && q[33] == 0 && q[18] == 15 + 8 &&
+	      memcmp(&q[34], "via digi", 8) == 0);
+	k5sms_tx_done(true, 2000);
+	k5sms_build(p, K5SMS_ACK, q[3], "DF5LC", "OK8LC", NULL, 0);	// the receiver's answer doesn't count
+	hear(p, 3000);
+	k5sms_get_view(&v);
+	CHECK(v.state == K5SMS_WAITING);
+	k5sms_build(p, K5SMS_ACK, q[3], "DF5LC", "DB0ABC", NULL, 0);
+	hear(p, 4000);
+	k5sms_get_view(&v);
+	CHECK(v.state == K5SMS_DELIVERED);
+
+	// A PATH packet that reached us: answered to the last digipeater, shown as "[A,B] text" from the writer
+	path_text(t, "DB0ABC", "DB0XYZ", 2, "over two");
+	k5sms_build(p, K5SMS_PATH, 0x31, "DF5LC", "OK8LC", t, 15 + 8);
+	hear(p, 10000);
+	CHECK(got == 1 && strcmp(got_from, "OK8LC") == 0 && strcmp(got_text, "[DB0ABC,DB0XYZ] over two") == 0);
+	CHECK(take(11000, q) && q[2] == K5SMS_ACK && q[3] == 0x31 && memcmp(&q[4], "DB0XYZ ", 7) == 0);
+	k5sms_tx_done(true, 11000);
+
+	// We are the digipeater: not without the option ...
+	path_text(t, "DF5LC", "", 0, "pass me");
+	k5sms_build(p, K5SMS_PATH, 0x44, "DL1ABC", "OK8LC", t, 15 + 7);
+	hear(p, 20000);
+	CHECK(!k5sms_tx_pending(21000));
+	// ... with it: our answer to the writer, then the packet on to the receiver with hop 1, the writer kept
+	k5sms_set_opts(K5SMS_OPT_DIGI);
+	hear(p, 22000);
+	CHECK(take(23000, q) && q[2] == K5SMS_ACK && memcmp(&q[4], "OK8LC  ", 7) == 0);
+	k5sms_tx_done(true, 23000);
+	CHECK(take(24000, q) && q[2] == K5SMS_PATH && q[3] == 0x44 && memcmp(&q[4], "DL1ABC ", 7) == 0 &&
+	      memcmp(&q[11], "OK8LC  ", 7) == 0 && q[33] == 1);
+	k5sms_tx_done(true, 24000);
+	k5sms_build(p, K5SMS_ACK, 0x44, "DF5LC", "DL1ABC", NULL, 0);
+	hear(p, 26000);
+	k5sms_get_view(&v);
+	CHECK(v.state == K5SMS_DELIVERED);	// the user's last message: a digipeated one doesn't change it
+	CHECK(got == 1);
+	k5sms_set_opts(0);
+
+	// An Internet answer: NET parts, each answered and shown once as "(i/n) text"
+	t[0] = 1;
+	t[1] = 2;
+	memcpy(&t[2], "second", 6);
+	k5sms_build(p, K5SMS_NET, 0x50, "DF5LC", "DB0GW", t, 8);
+	hear(p, 30000);
+	CHECK(got == 2 && strcmp(got_from, "DB0GW") == 0 && strcmp(got_text, "(2/2) second") == 0);
+	CHECK(take(31000, q) && q[2] == K5SMS_ACK && q[3] == 0x50);
+	k5sms_tx_done(true, 31000);
+	hear(p, 32000);			// a repeat: answered again, not shown again
+	CHECK(got == 2 && take(33000, q) && q[2] == K5SMS_ACK);
+	k5sms_tx_done(true, 33000);
+	// A burst: NETB parts, then the last one, NETBL; one NETACK with the mask of all parts we have
+	t[0] = 0;
+	memcpy(&t[2], "first", 5);
+	k5sms_build(p, K5SMS_NETB, 0x51, "DF5LC", "DB0GW", t, 7);
+	hear(p, 40000);
+	CHECK(got == 3 && strcmp(got_text, "(1/2) first") == 0);
+	CHECK(!k5sms_tx_pending(40500));	// the rest of the burst comes first
+	t[0] = 1;
+	k5sms_build(p, K5SMS_NETBL, 0x51, "DF5LC", "DB0GW", t, 7);
+	hear(p, 41000);
+	CHECK(got == 3);			// had part 2 already
+	CHECK(take(41500, q) && q[2] == K5SMS_NETACK && q[3] == 0x51 && q[18] == 4 && q[19] == 3 && q[20] == 0);
+	k5sms_tx_done(true, 41500);
+
+	// Through a relay: "<WRITER text" for us shows the writer, the relay in front
+	k5sms_build(p, K5SMS_MSG, 0x60, "DF5LC", "DB0GW", "<DL1ABC hello there", 19);
+	hear(p, 50000);
+	CHECK(got == 4 && strcmp(got_from, "DL1ABC") == 0 && strcmp(got_text, "[DB0GW] hello there") == 0);
+	CHECK(take(51000, q) && q[2] == K5SMS_ACK && memcmp(&q[4], "DB0GW  ", 7) == 0);
+	k5sms_tx_done(true, 51000);
+
+	// Messages for others: only with the option, as ">CALL text", never answered
+	k5sms_build(p, K5SMS_MSG, 0x61, "DL1ABC", "OK8LC", "not yours", 9);
+	hear(p, 60000);
+	CHECK(got == 4);
+	k5sms_set_opts(K5SMS_OPT_OTHERS);
+	k5sms_build(p, K5SMS_MSG, 0x62, "DL1ABC", "OK8LC", "not yours", 9);
+	hear(p, 61000);
+	CHECK(got == 5 && strcmp(got_text, ">DL1ABC not yours") == 0);
+	CHECK(!k5sms_tx_pending(62000));
+	k5sms_set_opts(0);
+}
+
 int main(void)
 {
 	test_packet();
 	test_decoder();
 	test_engine();
+	test_mallu();
 	printf("%s: %d failure(s)\n", fails ? "FAIL" : "PASS", fails);
 	return fails ? 1 : 0;
 }

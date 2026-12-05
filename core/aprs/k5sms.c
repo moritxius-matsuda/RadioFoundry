@@ -2,6 +2,7 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // Copyright (c) 2026 DF5LC (mallu)
 // K5 SMS over DTMF (k5sms.h, docs/spec/k5sms.md)
+#include <stdio.h>
 #include <string.h>
 #include "config.h"
 #include "aprs/k5sms.h"
@@ -204,26 +205,38 @@ void k5sms_dtmf_feed(k5sms_dtmf_t *d, const int16_t *s, size_t n, void (*digit)(
 
 // --- The engine ---
 
+// Tone and pause per speed (K5SMS_OPT_SPEED): normal, fast, slow, as the mallu firmware's DTMF Speed
+static const uint8_t TONE_MS[3] = { 70, 50, 100 };
+static const uint8_t GAP_MS[3] = { 60, 40, 100 };
+
 static struct {
 	k5sms_inbox_fn inbox;
+	uint8_t opts;
 	// UI -> radio task hand-off
 	uint8_t req;
 	char req_to[K5SMS_CALL_LEN + 1];
-	char req_text[K5SMS_TEXT_MAX + 1];
+	char req_text[K5SMS_TEXT_MAX + 2 * K5SMS_CALL_LEN + 5];	// room for "[VIA1,VIA2] " in front
 	k5sms_view_t v;
 	char me[K5SMS_CALL_LEN + 1];
 	uint32_t rand;
-	// Our message
-	bool out_active, wait_ack;
-	uint8_t out_id, out_len;
-	char out_text[K5SMS_TEXT_MAX + 1];
+	// The packet we send and want answered: ours, or one passed on as a digipeater (out_digi)
+	bool out_active, wait_ack, out_digi;
+	uint8_t out_type, out_id, out_len, out_tries;
+	char out_to[K5SMS_CALL_LEN + 1];
+	char out_from[K5SMS_CALL_LEN + 1];	// the writer of a packet passed on, "" = us
+	char ack_from[K5SMS_CALL_LEN + 1];	// who answers it: the receiver or the next digipeater
+	char out_text[51];
 	uint32_t next_ms, sent_ms;
 	// An answer we owe
 	bool ack_active;
-	uint8_t ack_id;
+	uint8_t ack_type, ack_id;
 	char ack_to[K5SMS_CALL_LEN + 1];
 	uint32_t ack_at;
-	uint8_t sending;	// 0, 1 our message, 2 an answer
+	uint8_t sending;	// 0, 1 our packet, 2 an answer
+	// The Internet answer coming in (NET parts): its gateway, size and the parts we have
+	char net_from[K5SMS_CALL_LEN + 1];
+	uint8_t net_count, net_id;
+	uint32_t net_got;
 	// Receive
 	bool rx_on;
 	k5sms_dtmf_t dtmf;
@@ -242,6 +255,27 @@ void k5sms_init(k5sms_inbox_fn inbox)
 	k.inbox = inbox;
 }
 
+void k5sms_set_opts(uint8_t opts)
+{
+	k.opts = opts;
+}
+
+static uint8_t speed(void)
+{
+	uint8_t s = k.opts & K5SMS_OPT_SPEED;
+	return s < 3u ? s : 0u;
+}
+
+uint32_t k5sms_tone_ms(void)
+{
+	return TONE_MS[speed()];
+}
+
+uint32_t k5sms_gap_ms(void)
+{
+	return GAP_MS[speed()];
+}
+
 static bool call_ok(const char *c, size_t min)
 {
 	size_t n = strlen(c);
@@ -251,6 +285,42 @@ static bool call_ok(const char *c, size_t min)
 		if (!((c[i] >= 'A' && c[i] <= 'Z') || (c[i] >= '0' && c[i] <= '9') || c[i] == '/'))
 			return false;
 	return true;
+}
+
+// A callsign from s up to one of the stop characters, upper case; returns its length (0 when too long)
+static size_t take_call(char *out, const char *s, const char *stop)
+{
+	size_t n = 0;
+	for (; s[n] != '\0' && strchr(stop, s[n]) == NULL; n++) {
+		if (n >= K5SMS_CALL_LEN)
+			return 0;
+		out[n] = (s[n] >= 'a' && s[n] <= 'z') ? (char)(s[n] - 'a' + 'A') : s[n];
+	}
+	out[n] = '\0';
+	return n;
+}
+
+size_t k5sms_parse_path(const char *text, char v1[K5SMS_CALL_LEN + 1], char v2[K5SMS_CALL_LEN + 1])
+{
+	v1[0] = v2[0] = '\0';
+	if (text[0] != '[')
+		return 0;
+	size_t i = 1, n = take_call(v1, &text[i], ",]");
+	if (!call_ok(v1, 3))
+		return 0;
+	i += n;
+	if (text[i] == ',') {
+		i++;
+		n = take_call(v2, &text[i], "]");
+		if (!call_ok(v2, 3))
+			return 0;
+		i += n;
+	}
+	if (text[i] != ']' || text[i + 1] != ' ') {
+		v1[0] = v2[0] = '\0';
+		return 0;
+	}
+	return i + 2;
 }
 
 bool k5sms_send(const char *to, const char *text)
@@ -265,7 +335,7 @@ bool k5sms_send(const char *to, const char *text)
 		return false;
 	memcpy(k.req_to, t, sizeof(t));
 	size_t m = 0;
-	for (; text[m] != '\0' && m < K5SMS_TEXT_MAX; m++)
+	for (; text[m] != '\0' && m < sizeof k.req_text - 1u; m++)
 		k.req_text[m] = ((uint8_t)text[m] >= 0x20u && (uint8_t)text[m] < 0x7Fu) ? text[m] : '?';
 	k.req_text[m] = '\0';
 	__atomic_store_n(&k.req, 1, __ATOMIC_RELEASE);
@@ -285,6 +355,56 @@ static uint8_t next_id(uint32_t now_ms)
 	return (uint8_t)(k.rand >> 16);
 }
 
+static void pad_text(char *field, const char *call)
+{
+	for (unsigned i = 0; i < K5SMS_CALL_LEN; i++)
+		field[i] = *call != '\0' ? *call++ : ' ';
+}
+
+// The user's message: a MSG, or a PATH when the text starts with "[VIA1] " or "[VIA1,VIA2] "
+static void take_request(uint32_t now_ms)
+{
+	char v1[K5SMS_CALL_LEN + 1], v2[K5SMS_CALL_LEN + 1];
+	size_t skip = strcmp(k.req_to, "ALL") != 0 ? k5sms_parse_path(k.req_text, v1, v2) : 0u;
+	memcpy(k.out_to, k.req_to, sizeof(k.out_to));
+	memcpy(k.v.to, k.req_to, sizeof(k.v.to));
+	if (skip != 0) {
+		size_t len = strlen(&k.req_text[skip]), max = 51u - K5SMS_PATH_HEAD;
+		if (len > max)
+			len = max;
+		pad_text(k.out_text, v1);
+		pad_text(&k.out_text[7], v2);
+		k.out_text[14] = 0;	// hop: from the writer
+		memcpy(&k.out_text[K5SMS_PATH_HEAD], &k.req_text[skip], len);
+		k.out_len = (uint8_t)(K5SMS_PATH_HEAD + len);
+		k.out_type = K5SMS_PATH;
+		memcpy(k.ack_from, v1, sizeof(k.ack_from));
+	} else {
+		size_t len = strlen(k.req_text);
+		k.out_len = (uint8_t)(len < K5SMS_TEXT_MAX ? len : K5SMS_TEXT_MAX);
+		memcpy(k.out_text, k.req_text, k.out_len);
+		k.out_type = K5SMS_MSG;
+		memcpy(k.ack_from, k.req_to, sizeof(k.ack_from));
+	}
+	k.out_from[0] = '\0';
+	k.out_digi = false;
+	k.out_id = next_id(now_ms);
+	k.out_active = k.me[0] != '\0';
+	k.wait_ack = false;
+	k.next_ms = now_ms;
+	k.out_tries = 0;
+	k.v.tries = 0;
+	k.v.state = k.out_active ? K5SMS_SENDING : K5SMS_FAILED;
+}
+
+static void finish(k5sms_state_t state)
+{
+	k.out_active = k.wait_ack = false;
+	if (!k.out_digi)
+		k.v.state = state;
+	k.out_digi = false;
+}
+
 void k5sms_tick(const char *me, uint32_t now_ms)
 {
 	size_t n = 0;
@@ -293,28 +413,150 @@ void k5sms_tick(const char *me, uint32_t now_ms)
 	k.me[n] = '\0';
 	if (!call_ok(k.me, 3))
 		k.me[0] = '\0';
-	if (__atomic_load_n(&k.req, __ATOMIC_ACQUIRE) != 0 && k.sending == 0) {
-		memcpy(k.v.to, k.req_to, sizeof(k.v.to));
-		memcpy(k.out_text, k.req_text, sizeof(k.out_text));
-		k.out_len = (uint8_t)strlen(k.out_text);
-		k.out_id = next_id(now_ms);
-		k.out_active = k.me[0] != '\0';
-		k.wait_ack = false;
-		k.next_ms = now_ms;
-		k.v.tries = 0;
-		k.v.state = k.out_active ? K5SMS_SENDING : K5SMS_FAILED;
+	if (__atomic_load_n(&k.req, __ATOMIC_ACQUIRE) != 0 && k.sending == 0 && !k.out_active) {
+		take_request(now_ms);
 		__atomic_store_n(&k.req, 0, __ATOMIC_RELEASE);
 	}
 	if (k.out_active && k.wait_ack && now_ms - k.sent_ms >= K5SMS_ACK_WAIT_MS) {
 		k.wait_ack = false;
-		if (k.v.tries < K5SMS_TRIES) {
+		if (k.out_tries < K5SMS_TRIES) {
 			k.next_ms = now_ms;	// again
-			k.v.state = K5SMS_SENDING;
+			if (!k.out_digi)
+				k.v.state = K5SMS_SENDING;
 		} else {
-			k.out_active = false;
-			k.v.state = K5SMS_FAILED;
+			finish(K5SMS_FAILED);
 		}
 	}
+}
+
+static bool seen_before(uint8_t id, const char *from)
+{
+	for (unsigned i = 0; i < 8u; i++)
+		if (k.seen[i].id == id && strcmp(k.seen[i].from, from) == 0)
+			return true;
+	return false;
+}
+
+static void remember(uint8_t id, const char *from)
+{
+	k.seen[k.seen_next].id = id;
+	memcpy(k.seen[k.seen_next].from, from, sizeof(k.seen[0].from));
+	k.seen_next = (uint8_t)((k.seen_next + 1u) % 8u);
+}
+
+static void owe(uint8_t type, uint8_t id, const char *to, uint32_t at)
+{
+	k.ack_active = true;
+	k.ack_type = type;
+	k.ack_id = id;
+	memcpy(k.ack_to, to, sizeof(k.ack_to));
+	k.ack_at = at;
+}
+
+// Printable text from a packet into out (at most max characters)
+static size_t clean(char *out, const uint8_t *s, size_t n, size_t max)
+{
+	size_t m = 0;
+	for (size_t i = 0; i < n && m < max; i++)
+		out[m++] = (s[i] >= 0x20u && s[i] < 0x7Fu) ? (char)s[i] : '?';
+	out[m] = '\0';
+	return m;
+}
+
+static void deliver(const char *from, const char *text, bool to_all, uint32_t now_ms)
+{
+	k.v.rx_msgs++;
+	if (k.inbox != NULL)
+		k.inbox(from, text, to_all, now_ms);
+}
+
+// A PATH packet: pass it on when we are the digipeater it names next, or take it when it is for us
+static void path_in(const uint8_t *p, const char *to, const char *from, uint32_t now_ms)
+{
+	uint8_t id = p[3], len = p[18];
+	const uint8_t *t = &p[19];
+	char v[2][K5SMS_CALL_LEN + 1];
+	if (len < K5SMS_PATH_HEAD || len > 51u || k.me[0] == '\0' || !k5sms_call(v[0], t))
+		return;
+	unsigned nv = k5sms_call(v[1], &t[7]) ? 2u : 1u;
+	if (v[0][0] == '\0')
+		return;
+	if (nv == 2u && v[1][0] == '\0')
+		nv = 1u;
+	unsigned hop = t[14];
+	if (hop > nv)
+		return;
+	const char *target = hop < nv ? v[hop] : to;		// who takes it now
+	const char *sender = hop == 0u ? from : v[hop - 1u];	// who just sent it
+	if (strcmp(target, k.me) != 0)
+		return;
+	bool last = hop == nv;
+	if (!last && (k.opts & K5SMS_OPT_DIGI) == 0)
+		return;		// not a digipeater: no answer, the sender gives up
+	bool dup = seen_before(id, from);
+	if (!last && !dup && k.out_active)
+		return;		// busy with a packet of our own: no answer, the sender tries again
+	owe(K5SMS_ACK, id, sender, now_ms + K5SMS_ACK_DELAY_MS);	// every hop is answered, a repeat too
+	if (dup)
+		return;
+	remember(id, from);
+	if (!last) {		// on to the next one, after our answer
+		memcpy(k.out_text, t, len);
+		k.out_text[14] = (char)(hop + 1u);
+		k.out_len = len;
+		k.out_type = K5SMS_PATH;
+		k.out_id = id;
+		memcpy(k.out_to, to, sizeof(k.out_to));
+		memcpy(k.out_from, from, sizeof(k.out_from));
+		memcpy(k.ack_from, hop + 1u < nv ? v[hop + 1u] : to, sizeof(k.ack_from));
+		k.out_digi = true;
+		k.out_active = true;
+		k.wait_ack = false;
+		k.out_tries = 0;
+		k.next_ms = now_ms + 2u * K5SMS_ACK_DELAY_MS;
+		return;
+	}
+	char text[K5SMS_TEXT_MAX + 1 + 2 * K5SMS_CALL_LEN + 4];
+	int h = nv == 2u ? snprintf(text, sizeof text, "[%s,%s] ", v[0], v[1]) : snprintf(text, sizeof text, "[%s] ", v[0]);
+	clean(&text[h], &t[K5SMS_PATH_HEAD], len - K5SMS_PATH_HEAD, K5SMS_TEXT_MAX);
+	deliver(from, text, false, now_ms);
+}
+
+// A part of an Internet answer for us (NET, or NETB / NETBL in a burst): text[0] its index, text[1] the number of
+// parts. Each new part goes to the inbox as "(i/n) text"
+static void net_in(const uint8_t *p, const char *from, uint32_t now_ms)
+{
+	uint8_t type = p[2], id = p[3], len = p[18];
+	const uint8_t *t = &p[19];
+	if (type == K5SMS_NET)
+		owe(K5SMS_ACK, id, from, now_ms + K5SMS_ACK_DELAY_MS);
+	else	// one answer for a whole burst, after its last part (or a while after a part when the last is lost)
+		owe(K5SMS_NETACK, id, from, now_ms + (type == K5SMS_NETBL ? K5SMS_ACK_DELAY_MS : 1500u));
+	if (len < 2u || len > 51u || t[1] == 0u || t[0] >= t[1] || t[0] >= K5SMS_NET_PARTS)
+		return;
+	if (type == K5SMS_NET) {	// a repeat (our answer was lost) is only answered
+		if (seen_before(id, from))
+			return;
+		remember(id, from);
+	}
+	uint8_t idx = t[0], count = t[1] > K5SMS_NET_PARTS ? (uint8_t)K5SMS_NET_PARTS : t[1];
+	uint32_t all = (1u << count) - 1u;
+	// a new answer: another gateway, another size, the last one complete (and not a part of its burst again), or its
+	// first part again
+	if (strcmp(from, k.net_from) != 0 || count != k.net_count || (k.net_got == all && id != k.net_id) ||
+	    (idx == 0u && (k.net_got & 1u) != 0u && id != k.net_id)) {
+		memcpy(k.net_from, from, sizeof(k.net_from));
+		k.net_count = count;
+		k.net_got = 0;
+	}
+	k.net_id = id;
+	if (k.net_got & (1u << idx))
+		return;		// had it
+	k.net_got |= 1u << idx;
+	char text[K5SMS_TEXT_MAX + 12];
+	int h = snprintf(text, sizeof text, "(%u/%u) ", (unsigned)idx + 1u, (unsigned)count);
+	clean(&text[h], &t[2], len - 2u, K5SMS_TEXT_MAX);
+	deliver(from, text, false, now_ms);
 }
 
 static void packet_in(const uint8_t *p, uint32_t now_ms)
@@ -328,38 +570,45 @@ static void packet_in(const uint8_t *p, uint32_t now_ms)
 	bool for_me = k.me[0] != '\0' && strcmp(to, k.me) == 0;
 	bool to_all = strcmp(to, "ALL") == 0;
 	if (type == K5SMS_ACK || type == K5SMS_NAK || type == K5SMS_NETACK) {
-		if (for_me && k.out_active && k.wait_ack && id == k.out_id && strcmp(from, k.v.to) == 0) {
-			k.out_active = k.wait_ack = false;
-			k.v.state = type == K5SMS_NAK ? K5SMS_FAILED : K5SMS_DELIVERED;
-		}
+		if (for_me && k.out_active && k.wait_ack && id == k.out_id && strcmp(from, k.ack_from) == 0)
+			finish(type == K5SMS_NAK ? K5SMS_FAILED : K5SMS_DELIVERED);
+		return;
+	}
+	if (type == K5SMS_PATH) {
+		path_in(p, to, from, now_ms);
+		return;
+	}
+	if (type == K5SMS_NET || type == K5SMS_NETB || type == K5SMS_NETBL) {
+		if (for_me)
+			net_in(p, from, now_ms);
 		return;
 	}
 	if (type != K5SMS_MSG || p[18] > K5SMS_TEXT_MAX)
 		return;
-	if (for_me) {		// answered again for a repeat: our first answer may have been lost
-		k.ack_active = true;
-		k.ack_id = id;
-		memcpy(k.ack_to, from, sizeof(k.ack_to));
-		k.ack_at = now_ms + K5SMS_ACK_DELAY_MS;
-	}
-	if (!for_me && !to_all)
+	if (for_me)		// answered again for a repeat: our first answer may have been lost
+		owe(K5SMS_ACK, id, from, now_ms + K5SMS_ACK_DELAY_MS);
+	bool others = !for_me && !to_all;
+	if (others && (k.opts & K5SMS_OPT_OTHERS) == 0)
 		return;
-	for (unsigned i = 0; i < 8u; i++)
-		if (k.seen[i].id == id && strcmp(k.seen[i].from, from) == 0)
-			return;
-	k.seen[k.seen_next].id = id;
-	memcpy(k.seen[k.seen_next].from, from, sizeof(from));
-	k.seen_next = (uint8_t)((k.seen_next + 1u) % 8u);
-	char text[K5SMS_TEXT_MAX + 1];
-	unsigned n = p[18];
-	for (unsigned i = 0; i < n; i++) {
-		char c = (char)p[19 + i];
-		text[i] = (c >= 0x20 && c < 0x7F) ? c : '?';
+	if (seen_before(id, from))
+		return;
+	remember(id, from);
+	char text[K5SMS_TEXT_MAX + K5SMS_CALL_LEN + 4];
+	size_t h = 0;
+	if (others) {		// for someone else: ">DL1ABC text"
+		h = (size_t)snprintf(text, sizeof text, ">%s ", to);
 	}
-	text[n] = '\0';
-	k.v.rx_msgs++;
-	if (k.inbox != NULL)
-		k.inbox(from, text, to_all, now_ms);
+	clean(&text[h], &p[19], p[18], K5SMS_TEXT_MAX);
+	char orig[K5SMS_CALL_LEN + 1];
+	size_t n = for_me && text[0] == '<' ? take_call(orig, &text[1], " ") : 0u;
+	if (n >= 3u && text[1 + n] == ' ' && call_ok(orig, 3)) {
+		// came through a relay ("<WRITER text"): the writer is the sender, the relay goes in front
+		char body[sizeof text + K5SMS_CALL_LEN + 3];
+		snprintf(body, sizeof body, "[%s] %s", from, &text[2 + n]);
+		deliver(orig, body, false, now_ms);
+		return;
+	}
+	deliver(from, text, to_all, now_ms);
 }
 
 static void end_packet(uint32_t now_ms)
@@ -420,11 +669,15 @@ size_t k5sms_tx_take(char *out, uint32_t now_ms)
 		return 0;
 	uint8_t p[K5SMS_PACKET];
 	if (k.ack_active && (int32_t)(now_ms - k.ack_at) >= 0) {
-		k5sms_build(p, K5SMS_ACK, k.ack_id, k.ack_to, k.me, NULL, 0);
+		uint8_t mask[4] = { (uint8_t)k.net_got, (uint8_t)(k.net_got >> 8), (uint8_t)(k.net_got >> 16),
+				    (uint8_t)(k.net_got >> 24) };
+		bool netack = k.ack_type == K5SMS_NETACK;
+		k5sms_build(p, k.ack_type, k.ack_id, k.ack_to, k.me, netack ? (const char *)mask : NULL, netack ? 4u : 0u);
 		k.ack_active = false;
 		k.sending = 2;
 	} else {
-		k5sms_build(p, K5SMS_MSG, k.out_id, k.v.to, k.me, k.out_text, k.out_len);
+		k5sms_build(p, k.out_type, k.out_id, k.out_to, k.out_from[0] != '\0' ? k.out_from : k.me, k.out_text,
+			    k.out_len);
 		k.sending = 1;
 	}
 	return k5sms_digits(p, out);
@@ -434,15 +687,17 @@ void k5sms_tx_done(bool sent, uint32_t now_ms)
 {
 	if (k.sending == 1) {
 		if (sent) {
-			k.v.tries++;
+			k.out_tries++;
 			k.v.tx_packets++;
-			if (strcmp(k.v.to, "ALL") == 0) {	// nobody answers a message to everyone
-				k.out_active = false;
-				k.v.state = K5SMS_DELIVERED;
+			if (!k.out_digi)
+				k.v.tries = k.out_tries;
+			if (strcmp(k.out_to, "ALL") == 0 && k.out_type == K5SMS_MSG) {	// nobody answers a message to everyone
+				finish(K5SMS_DELIVERED);
 			} else {
 				k.wait_ack = true;
 				k.sent_ms = now_ms;
-				k.v.state = K5SMS_WAITING;
+				if (!k.out_digi)
+					k.v.state = K5SMS_WAITING;
 			}
 		} else {
 			k.next_ms = now_ms + 2000u;	// the channel was busy or the key refused: later

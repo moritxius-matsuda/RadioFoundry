@@ -1053,6 +1053,7 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 	// K5 SMS (DTMF) on whatever FM channel the radio is on, when turned on
 	bool want_k5 = aprs_s.cfg.k5sms && r->fm_rx && (own || rx_by_stream());
 	bool want = want_aprs || want_k5;
+	k5sms_set_opts(aprs_s.cfg.k5_flags);
 	k5sms_tick(aprs_s.me_ok ? aprs_s.me.call : "", now_ms);
 	// The wait only after a refusal: an old rx_retry_ms compared 24.8 days later would read as in the future
 	if (want && !aprs_s.rx_running && (!aprs_s.rx_retry_wait || (int32_t)(now_ms - aprs_s.rx_retry_ms) >= 0)) {

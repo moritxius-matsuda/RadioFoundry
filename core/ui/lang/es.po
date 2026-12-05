@@ -978,6 +978,36 @@ msgid "Receive K5 SMS"
 msgstr "Recibir SMS K5"
 
 #: core/ui/ui_aprs.c
+msgctxt "APRS_LABEL_K5SMS_SPEED"
+msgid "K5 SMS speed"
+msgstr "Velocidad SMS K5"
+
+#: core/ui/ui_aprs.c
+msgctxt "APRS_LABEL_K5SMS_DIGI"
+msgid "K5 SMS digipeater"
+msgstr "Digipeater SMS K5"
+
+#: core/ui/ui_aprs.c
+msgctxt "APRS_LABEL_K5SMS_OTHERS"
+msgid "K5 SMS for others"
+msgstr "SMS K5 de otros"
+
+#: core/ui/ui_aprs.c
+msgctxt "APRS_VALUE_K5_NORMAL"
+msgid "Normal"
+msgstr "Normal"
+
+#: core/ui/ui_aprs.c
+msgctxt "APRS_VALUE_K5_FAST"
+msgid "Fast"
+msgstr "Rápida"
+
+#: core/ui/ui_aprs.c
+msgctxt "APRS_VALUE_K5_SLOW"
+msgid "Slow"
+msgstr "Lenta"
+
+#: core/ui/ui_aprs.c
 msgctxt "APRS_LABEL_NMEA_ON_USB"
 msgid "NMEA on USB"
 msgstr "NMEA por USB"

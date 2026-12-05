@@ -6146,18 +6146,18 @@ static void k5_service(radio_sm_t *sm, uint32_t now_ms)
 	case K5_KEYUP:
 		if (dt >= K5SMS_KEYUP_MS) {
 			sm->k5_phase = K5_GAP;
-			sm->k5_ms = now_ms - K5SMS_GAP_MS;
+			sm->k5_ms = now_ms - k5sms_gap_ms();
 		}
 		break;
 	case K5_TONE:
-		if (dt >= K5SMS_TONE_MS) {
+		if (dt >= k5sms_tone_ms()) {
 			board.radio->tx_dtmf(0);
 			sm->k5_phase = K5_GAP;
 			sm->k5_ms = now_ms;
 		}
 		break;
 	case K5_GAP:
-		if (dt < K5SMS_GAP_MS) {
+		if (dt < k5sms_gap_ms()) {
 			break;
 		}
 		if (sm->k5_next >= sm->k5_len) {

@@ -35,6 +35,13 @@
 #define K5SMS_ACK_WAIT_MS	20000u	// an ack's own packet takes up to ~8 s at the slowest speed
 #define K5SMS_TRIES		3u
 #define K5SMS_ACK_DELAY_MS	300u
+#define K5SMS_PATH_HEAD		15u	// PATH text: VIA1[7], VIA2[7] (spaces = none), hop (0 = from the writer), then the text
+#define K5SMS_NET_PARTS		20u	// the most parts of an Internet answer we take
+
+// Options (Settings > APRS > K5 SMS: settings_t.k5_flags)
+#define K5SMS_OPT_SPEED		0x03u	// DTMF speed: 0 normal 70/60 ms, 1 fast 50/40 ms, 2 slow 100/100 ms
+#define K5SMS_OPT_DIGI		0x04u	// pass PATH packets on that name us as the next digipeater
+#define K5SMS_OPT_OTHERS	0x08u	// show messages for other stations too (">CALL text")
 
 enum {
 	K5SMS_MSG = 1, K5SMS_ACK = 2, K5SMS_NET = 3, K5SMS_NAK = 4, K5SMS_NETB = 5, K5SMS_NETBL = 6, K5SMS_NETACK = 7,
@@ -82,11 +89,21 @@ typedef struct {
 	uint32_t rx_packets, rx_bad, rx_msgs, tx_packets;
 } k5sms_view_t;
 
-// A message for us (or ALL) arrived: from, the text (NUL-terminated), to_all
+// A message for us (or ALL) arrived: from, the text (NUL-terminated), to_all. Over digipeaters the text starts with
+// "[VIA1,VIA2] ", through a relay with "[RELAY] " (from is the writer), for another station (K5SMS_OPT_OTHERS) with
+// ">CALL ", and an Internet answer comes as one message per part, "(i/n) text"
 typedef void (*k5sms_inbox_fn)(const char *from, const char *text, bool to_all, uint32_t now_ms);
 
 void k5sms_init(k5sms_inbox_fn inbox);
-// Any task: queue a message (one at a time). False while one is under way or the callsign or text is unusable
+void k5sms_set_opts(uint8_t opts);
+// The DTMF timing of the speed set: tone and pause in ms
+uint32_t k5sms_tone_ms(void);
+uint32_t k5sms_gap_ms(void);
+// "[VIA1] text" or "[VIA1,VIA2] text": the digipeaters into v1 / v2 (upper case, "" = none); returns where the text
+// starts, 0 when the text has no path
+size_t k5sms_parse_path(const char *text, char v1[K5SMS_CALL_LEN + 1], char v2[K5SMS_CALL_LEN + 1]);
+// Any task: queue a message (one at a time). False while one is under way or the callsign or text is unusable.
+// A text starting with "[VIA1] " or "[VIA1,VIA2] " goes over those digipeaters (a PATH packet)
 bool k5sms_send(const char *to, const char *text);
 void k5sms_get_view(k5sms_view_t *v);
 // Radio task: our callsign (without SSID, "" = none: nothing is sent and nothing is for us)

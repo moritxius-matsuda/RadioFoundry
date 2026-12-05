@@ -11,6 +11,7 @@
 #include <string.h>
 #include "ui_nav.h"
 #include "ui_svc_aprs.h"
+#include "aprs/k5sms.h"
 #include "fmt.h"
 #include "i18n.h"
 #include "config.h"
@@ -41,7 +42,7 @@ WEAK bool ui_svc_aprs_station_find(const char *call, aprs_station_t *out) { (voi
 WEAK bool ui_svc_aprs_range(const aprs_station_t *s, uint32_t *m, uint16_t *deg) { (void)s; (void)m; (void)deg; return false; }
 
 enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS, AP_HEARD, AP_MUTE,
-       AP_K5SMS, AP_COUNT };
+       AP_K5SMS, AP_K5SPEED, AP_K5DIGI, AP_K5OTHERS, AP_COUNT };
 
 // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
 // "Send via" only when there is a choice (both backends built)
@@ -60,7 +61,7 @@ static const uint8_t rows[] = {
 #endif
 #if CONFIG_APRS_RX
 	AP_MUTE,	// after Stations heard: the rows above keep their digits
-	AP_K5SMS,
+	AP_K5SMS, AP_K5SPEED, AP_K5DIGI, AP_K5OTHERS,
 #endif
 #if CONFIG_APRS_AFSK
 	AP_SSID,	// set once: last
@@ -245,7 +246,11 @@ static void aprs_item(uint16_t i, ui_item_t *it)
 		TRN(APRS_LABEL_INTERVAL, "Interval"),
 		TRN(APRS_LABEL_SMARTBEACONING, "SmartBeaconing"), TRN(APRS_LABEL_SEND_VIA, "Send via"),
 		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
-		TRN(APRS_LABEL_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_K5SMS_RX, "Receive K5 SMS") };
+		TRN(APRS_LABEL_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_K5SMS_RX, "Receive K5 SMS"),
+		TRN(APRS_LABEL_K5SMS_SPEED, "K5 SMS speed"), TRN(APRS_LABEL_K5SMS_DIGI, "K5 SMS digipeater"),
+		TRN(APRS_LABEL_K5SMS_OTHERS, "K5 SMS for others") };
+	static const tr_id_t speed_names[] = { TRN(APRS_VALUE_K5_NORMAL, "Normal"), TRN(APRS_VALUE_K5_FAST, "Fast"),
+		TRN(APRS_VALUE_K5_SLOW, "Slow") };
 	aprs_view_t v;
 	aprs_cfg_t c;
 	bool built = ui_svc_aprs_view(&v);
@@ -317,6 +322,13 @@ static void aprs_item(uint16_t i, ui_item_t *it)
 	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
 	case AP_MUTE: sb_str(&b, c.mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
 	case AP_K5SMS: sb_str(&b, c.k5sms ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+	case AP_K5SPEED: sb_str(&b, tr(speed_names[(c.k5_flags & K5SMS_OPT_SPEED) % 3u])); break;
+	case AP_K5DIGI:
+		sb_str(&b, (c.k5_flags & K5SMS_OPT_DIGI) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
+		break;
+	case AP_K5OTHERS:
+		sb_str(&b, (c.k5_flags & K5SMS_OPT_OTHERS) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
+		break;
 	case AP_HEARD:
 		if (!CONFIG_APRS_RX) {
 			it->flags |= UI_ITEM_DIM;
@@ -386,6 +398,11 @@ static void aprs_select(uint16_t i, bool hold)
 	case AP_KISS: c.kiss = !c.kiss; break;
 	case AP_MUTE: c.mute = !c.mute; break;
 	case AP_K5SMS: c.k5sms = !c.k5sms; break;
+	case AP_K5SPEED:
+		c.k5_flags = (uint8_t)((c.k5_flags & ~K5SMS_OPT_SPEED) | (((c.k5_flags & K5SMS_OPT_SPEED) + 1u) % 3u));
+		break;
+	case AP_K5DIGI: c.k5_flags ^= K5SMS_OPT_DIGI; break;
+	case AP_K5OTHERS: c.k5_flags ^= K5SMS_OPT_OTHERS; break;
 	case AP_HEARD:
 		if (!CONFIG_APRS_RX) {
 			ui_toast(TR(APRS_WHY_CANT_RECEIVE, "This radio can't receive APRS"));
