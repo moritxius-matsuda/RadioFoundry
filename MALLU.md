@@ -18,10 +18,11 @@ K5-Hauptbildschirm, K5-Menü mit drei Spalten. Die Menüs sind nur Englisch, wie
 | Taste | Funktion |
 |---|---|
 | Ziffern | Kanal (3 Stellen), Frequenz im VFO (7 Stellen), Sprechgruppe im DMR-VFO |
-| `#`, dann Ziffer | F-Funktionen: 0 Mode, 1 Leistung, 2 Bandbreite, 3 VFO/Kanal, 4 Squelch, 5 Scan, 6 Zeitschlitz, 7 Hear all, 8 Sprechgruppe, 9 Rückruf, `*` Ziel löschen |
+| `#`, dann Ziffer | F-Funktionen: 0 Mode, 1 Leistung, 2 Bandbreite, 3 VFO/Kanal (im VFO: nächster VFO A bis D), 4 Squelch, 5 Scan, 6 Zeitschlitz, 7 Hear all, 8 Sprechgruppe, 9 Rückruf, `*` Ziel löschen |
 | `#` lang | Tastensperre |
 | `*` | Scan |
-| Grün | Apps (SMS, Settings, Contacts, Zones, Channels), lang = Settings |
+| `*` lang | Quad-Scan über VFO A bis D |
+| Grün | Apps (SMS, Settings, Contacts, Zones, Channels, Freq, Pager), lang = Settings |
 | Rot | Zurück, temporäres Sprechziel verwerfen |
 | SK2 | Zeitschlitz (DMR) / Bandbreite (FM), lang = Hear all |
 | SK3 | Sendeleistung |
@@ -44,6 +45,15 @@ SMS: Empfänger nur Ziffern = DMR privat, `TG123` = Sprechgruppe, Rufzeichen = K
 | K5-SMS an andere mitlesen | Settings > SMS > For others: ON |
 | BrandMeister-SMS (DMR-Text) | Nachrichten an eine DMR-ID; BrandMeister-Dienste über ID 262993 |
 | DMR-ID-Profile (6 Plätze, ID + Rufzeichen) | Settings > DMR > ID profile, Grün = verwenden |
+| 4 VFOs (A-D), bleiben nach dem Ausschalten | `#` `3` im VFO-Modus schaltet weiter |
+| Quad-Scan: der Pfeil bleibt auf dem VFO, auf dem zuletzt etwas zu hören war | `*` lang, beliebige Taste beendet |
+| Frequenzsuche mit CTCSS-Erkennung (2 m / 70 cm) | Apps > Freq, `1`/`2` Band, Grün übernimmt Frequenz und Ton |
+| POCSAG-Empfang (DAPNET, 1200 Bd), 2 RICs, letzte 6 Meldungen | Settings > Pager, Apps > Pager |
+| Gateway-/Packet-Kanal: automatisch hin, senden, Antwort abwarten (GW 120 s, PKT 60 s), zurück | Kanal in der Zone heißt `GW <Rufzeichen>` bzw. `PKT` |
+
+Pager und CTCSS-Suche hören auf das FM-Empfangsaudio, das auch APRS bekommt. Filtert der Audioweg tiefe Töne weg,
+findet die Suche kein CTCSS, und ein starker Hochpass kann POCSAG stören. Senden von POCSAG geht auf dem DM-1701
+nicht.
 
 ## K5-SMS
 
