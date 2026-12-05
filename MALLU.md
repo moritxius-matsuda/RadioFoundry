@@ -8,21 +8,42 @@ Der Branch `mallu` ist RadioFoundry (MIT, siehe [LICENSE](LICENSE), [AUTHORS](AU
 mit den Erweiterungen der mallu-Firmware. Alle Copyright-Zeilen von RadioFoundry bleiben erhalten; unsere stehen
 darunter.
 
+## Oberfläche
+
+Das RadioFoundry-Frontend ist im mallu-Build abgeschaltet (`CONFIG_UI_MALLU=y`, Standard auf dem DM-1701). Statt
+dessen zeichnet `core/ui/ui_mallu.c` eine Oberfläche wie mallu auf dem UV-K5: grünliches Glas, dunkle Schrift,
+K5-Hauptbildschirm, K5-Menü mit drei Spalten. Die Menüs sind nur Englisch, wie auf dem K5. Der Radio-Kern
+(DMR, FM, APRS, Codeplug, Scan) bleibt RadioFoundry und wird über `ui_svc_*` angesprochen.
+
+| Taste | Funktion |
+|---|---|
+| Ziffern | Kanal (3 Stellen), Frequenz im VFO (7 Stellen), Sprechgruppe im DMR-VFO |
+| `#`, dann Ziffer | F-Funktionen: 0 Mode, 1 Leistung, 2 Bandbreite, 3 VFO/Kanal, 4 Squelch, 5 Scan, 6 Zeitschlitz, 7 Hear all, 8 Sprechgruppe, 9 Rückruf, `*` Ziel löschen |
+| `#` lang | Tastensperre |
+| `*` | Scan |
+| Grün | Apps (SMS, Settings, Contacts, Zones, Channels), lang = Settings |
+| Rot | Zurück, temporäres Sprechziel verwerfen |
+| SK2 | Zeitschlitz (DMR) / Bandbreite (FM), lang = Hear all |
+| SK3 | Sendeleistung |
+| Funktionstaste links / rechts | VFO/Kanal / Sprechgruppen-Eingabe |
+
+SMS: Empfänger nur Ziffern = DMR privat, `TG123` = Sprechgruppe, Rufzeichen = K5-SMS (oder APRS, wenn
+*SMS > Call via* auf APRS steht). Texteingabe per Mehrfachtippen (ABC/abc/123 mit `#`).
+
 ## Was dazukommt
 
 | Funktion | Wo |
 |---|---|
-| K5-SMS (DTMF), kompatibel zur mallu-Firmware des UV-K5 | Nachrichten > Neue APRS-Nachricht > Senden als: K5 SMS |
-| K5-SMS empfangen | Einstellungen > APRS > Receive K5 SMS: On |
+| K5-SMS (DTMF), kompatibel zur mallu-Firmware des UV-K5 | SMS > Write SMS, Empfänger = Rufzeichen |
+| K5-SMS empfangen | Settings > SMS > K5 receive: ON |
 | K5-SMS über Digipeater (VIA1/VIA2) | Text beginnt mit `[DB0ABC] ` oder `[DB0ABC,DB0XYZ] ` |
-| Selbst K5-Digipeater sein | Einstellungen > APRS > K5 SMS digipeater: On |
+| Selbst K5-Digipeater sein | Settings > SMS > Digipeater: ON |
 | Internet über ein K5-Gateway | K5-SMS an das Gateway-Rufzeichen, z. B. `WX Berlin`; Antwort kommt als `(1/n) ...` |
 | Relais-Nachrichten `>CALL text` / `<CALL text` | wie beim K5 |
-| DTMF-Tempo Normal / Fast / Slow | Einstellungen > APRS > K5 SMS speed |
-| K5-SMS an andere mitlesen | Einstellungen > APRS > K5 SMS for others: On |
+| DTMF-Tempo Normal / Fast / Slow | Settings > SMS > K5 speed |
+| K5-SMS an andere mitlesen | Settings > SMS > For others: ON |
 | BrandMeister-SMS (DMR-Text) | Nachrichten an eine DMR-ID; BrandMeister-Dienste über ID 262993 |
-| DMR-ID-Profile (6 Plätze, ID + Rufzeichen) | Einstellungen > My radio: OK = ID verwenden, OK lang = aktuelle ID hier speichern |
-| mallu-LCD-Design (grünliches Glas, dunkle Schrift) | Einstellungen > Display > Theme: mallu LCD (Standard) |
+| DMR-ID-Profile (6 Plätze, ID + Rufzeichen) | Settings > DMR > ID profile, Grün = verwenden |
 
 ## K5-SMS
 
@@ -32,6 +53,6 @@ darunter.
 
 ## Bauen
 
-`make BOARD=dm1701`, oder der Workflow `mallu` (GitHub Actions) mit dem Artefakt `mallu-dm1701`.
+`make BOARD=dm1701` (`CONFIG_UI_MALLU=n` baut das RadioFoundry-Frontend), oder der Workflow `mallu` (GitHub Actions) mit dem Artefakt `mallu-dm1701`. Der Simulator `make -C tests/host malluSim` zeichnet alle Bildschirme als PNG.
 
 Ungetestet auf echter Hardware.
