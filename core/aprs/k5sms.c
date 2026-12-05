@@ -641,21 +641,18 @@ static void on_digit(int nibble, void *ctx)
 
 // A frame from the FSK receiver: a packet when the magic and CRC agree. The byte and bit order it came in is the one
 // the sender's chip uses, so ours follows it (the polarity of what we hear says nothing about how we deviate)
-static void on_fsk(const uint8_t *p, uint8_t variant, void *ctx)
+static bool on_fsk(const uint8_t *p, uint8_t variant, void *ctx)
 {
 	uint32_t now_ms = *(const uint32_t *)ctx;
 	uint16_t crc = (uint16_t)(p[70] | p[71] << 8);
-	if (p[0] != (K5SMS_MAGIC & 0xFFu) || p[1] != (K5SMS_MAGIC >> 8))
-		return;		// a false sync in noise: not counted
-	k.v.rx_packets++;
-	if (k5sms_crc(p, K5SMS_DATA) != crc) {
-		k.v.rx_bad++;
-		return;
-	}
+	if (p[0] != (K5SMS_MAGIC & 0xFFu) || p[1] != (K5SMS_MAGIC >> 8) || k5sms_crc(p, K5SMS_DATA) != crc)
+		return false;	// a false sync in noise, or a lane that sampled badly: another lane may have it
 	k.v.rx_fsk++;
 	k.fsk_order = (uint8_t)(variant & (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));
 	k.v.fsk_variant = variant;
+	k.v.rx_packets++;
 	packet_in(p, now_ms);
+	return true;
 }
 
 void k5sms_rx_start(uint32_t rate_hz)
@@ -684,7 +681,7 @@ void k5sms_rx_stop(void)
 
 bool k5sms_tx_pending(uint32_t now_ms)
 {
-	if (k.me[0] == '\0' || k.sending != 0 || k.nn != 0)
+	if (k.me[0] == '\0' || k.sending != 0 || k.nn != 0 || (k.rx_on && k5fsk_rx_busy(&k.fsk)))
 		return false;	// no callsign, or a packet is coming in
 	return (k.ack_active && (int32_t)(now_ms - k.ack_at) >= 0) ||
 	       (k.out_active && !k.wait_ack && (int32_t)(now_ms - k.next_ms) >= 0);
@@ -703,7 +700,7 @@ static bool take_packet(uint8_t *p, uint32_t now_ms)
 		k.ack_active = false;
 		k.sending = 2;
 	} else {
-		k5sms_build(p, k.out_type, k.out_id, k.out_to, k.out_from[0] != ' ' ? k.out_from : k.me, k.out_text,
+		k5sms_build(p, k.out_type, k.out_id, k.out_to, k.out_from[0] != '\0' ? k.out_from : k.me, k.out_text,
 			    k.out_len);
 		k.sending = 1;
 	}

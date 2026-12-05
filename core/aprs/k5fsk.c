@@ -12,7 +12,9 @@
 #define HALF		0x80000000u
 #define WIN_HI		0xA6666666u	// a chip is summed where the clock is within 0.35 of its center
 #define WIN_LO		0x5999999Au
-#define SYNC_ERRS	2		// chips of the 32 sync chips that may be wrong
+#define EMIT		0x66666666u	// and handed on once the clock is past 0.4 (and before 0.9)
+#define EMIT_END	0xE6666666u
+#define SYNC_ERRS	1		// of the 16 pair decisions of the sync, this many may be wrong
 #define PRE_EDGES	13		// of the 15 chip boundaries ahead of the sync, this many must change
 
 uint16_t k5fsk_manchester(uint8_t b)
@@ -70,6 +72,18 @@ void k5fsk_frame(const uint8_t *pkt, uint8_t variant, uint8_t *out)
 
 // --- The receiver ---
 
+// Where each lane puts the chip edges, past 0.5 of the clock: 0, 0.1, 0.2, 0.3 chip
+static const uint32_t LANE_OFFSET[K5FSK_LANES] = { 0u, 0x1999999Au, 0x33333333u, 0x4CCCCCCDu };
+
+static void lane_reset(k5fsk_lane_t *l)
+{
+	l->hist = 0;
+	l->pd = 0;
+	l->prev = 0;
+	l->variant = -1;
+	l->n = 0;
+}
+
 void k5fsk_rx_init(k5fsk_rx_t *d, uint32_t rate_hz)
 {
 	memset(d, 0, sizeof(*d));
@@ -79,65 +93,79 @@ void k5fsk_rx_init(k5fsk_rx_t *d, uint32_t rate_hz)
 	d->a = (int32_t)(411775u * 30u / rate_hz);	// 2 pi 30 Hz / rate, Q16
 	if (d->a < 1)
 		d->a = 1;
-	d->variant = -1;
 	for (uint8_t v = 0; v < 8u; v++) {
 		uint8_t c[16];
-		uint32_t s = 0;
+		uint32_t e = 0;
 		k5fsk_word_chips(K5FSK_SYNC, v, c);
-		for (unsigned i = 0; i < 32u; i++)
-			s = (s << 1) | c[i & 15u];
-		d->sync[v] = s;
+		for (unsigned i = 0; i < 16u; i++)	// pair i of the two words: chips 2i, 2i + 1
+			if (c[(2u * i) & 15u] != 0)
+				e |= 1u << (2u * (15u - i));
+		d->sync[v] = e;
 	}
+	for (unsigned i = 0; i < K5FSK_LANES; i++)
+		lane_reset(&d->lane[i]);
 }
 
 bool k5fsk_rx_busy(const k5fsk_rx_t *d)
 {
-	return d->variant >= 0;
+	for (unsigned i = 0; i < K5FSK_LANES; i++)
+		if (d->lane[i].variant >= 0)
+			return true;
+	return false;
 }
 
-static void decode(k5fsk_rx_t *d, k5fsk_packet_fn packet, void *ctx)
+// A lane's payload is in: the bytes from the pair decisions
+static void decode(k5fsk_rx_t *d, k5fsk_lane_t *l, k5fsk_packet_fn packet, void *ctx)
 {
-	uint8_t v = (uint8_t)d->variant;
-	unsigned pos[16];
-	for (unsigned b = 0; b < 16u; b++)
-		pos[b] = air_pos(b, v);
+	uint8_t v = (uint8_t)l->variant;
+	uint8_t inv = (v & K5FSK_V_INVERT) != 0 ? 1u : 0u;
+	unsigned pos[8];
+	for (unsigned k = 0; k < 8u; k++)
+		pos[k] = air_pos(2u * k + 1u, v);	// where the first chip of bit k's pair (chips 1 0 for a 1) goes
 	uint8_t pkt[K5FSK_BYTES];
 	for (unsigned i = 0; i < K5FSK_BYTES; i++) {
-		const int16_t *s = &d->soft[16u * i];
 		uint8_t b = 0;
 		for (int k = 7; k >= 0; k--) {
-			// bit 1 = chips 1 0: compare the two halves, which cancels what is left of the baseline
-			int32_t hi = s[pos[2 * k + 1]], lo = s[pos[2 * k]];
-			b = (uint8_t)((b << 1) | (hi > lo ? 1u : 0u));
+			unsigned p = pos[k];
+			// the pair's decision is "earlier chip higher": a 1 when bit 2k + 1 goes first, a 0 when it goes second
+			uint8_t bit = (uint8_t)(((l->pairs[i] >> (p >> 1)) & 1u) ^ (p & 1u) ^ inv);
+			b = (uint8_t)((b << 1) | bit);
 		}
 		pkt[i] = b;
 	}
-	if (packet != NULL)
-		packet(pkt, v, ctx);
+	lane_reset(l);
+	if (packet != NULL && packet(pkt, v, ctx))
+		for (unsigned i = 0; i < K5FSK_LANES; i++)
+			lane_reset(&d->lane[i]);	// the others have the same frame
 }
 
-static void chip(k5fsk_rx_t *d, int32_t soft, k5fsk_packet_fn packet, void *ctx)
+static void chip(k5fsk_rx_t *d, k5fsk_lane_t *l, int32_t soft, k5fsk_packet_fn packet, void *ctx)
 {
-	if (d->variant >= 0) {
-		if ((d->variant & K5FSK_V_INVERT) != 0)
-			soft = -soft;
-		d->soft[d->ns++] = (int16_t)(soft > 32767 ? 32767 : soft < -32767 ? -32767 : soft);
-		if (d->ns >= K5FSK_PAYLOAD_CHIPS) {
-			decode(d, packet, ctx);
-			d->variant = -1;
-			d->hist = 0;
+	if (l->variant >= 0) {
+		if ((l->n & 1u) == 0) {
+			l->prev = soft;
+		} else {
+			unsigned w = l->n >> 4, pair = (l->n & 15u) >> 1;
+			if (pair == 0)
+				l->pairs[w] = 0;
+			if (l->prev > soft)
+				l->pairs[w] |= (uint8_t)(1u << pair);
 		}
+		if (++l->n >= K5FSK_PAYLOAD_CHIPS)
+			decode(d, l, packet, ctx);
 		return;
 	}
-	d->hist = (d->hist << 1) | (soft > 0 ? 1u : 0u);
-	uint32_t pre = (uint32_t)(d->hist >> 32) & 0xFFFFu;
+	l->hist = (l->hist << 1) | (soft > 0 ? 1u : 0u);
+	l->pd = (l->pd << 1) | (l->prev > soft ? 1u : 0u);
+	l->prev = soft;
+	uint32_t pre = (uint32_t)(l->hist >> 32) & 0xFFFFu;
 	if (__builtin_popcount((pre ^ (pre >> 1)) & 0x7FFFu) < PRE_EDGES)
 		return;
-	uint32_t got = (uint32_t)d->hist;
+	uint32_t got = (uint32_t)l->pd;
 	for (uint8_t v = 0; v < 8u; v++) {
-		if (__builtin_popcount(got ^ d->sync[v]) <= SYNC_ERRS) {
-			d->variant = (int8_t)v;
-			d->ns = 0;
+		if (__builtin_popcount((got ^ d->sync[v]) & 0x55555555u) <= SYNC_ERRS) {
+			l->variant = (int8_t)v;
+			l->n = 0;
 			d->frames++;
 			return;
 		}
@@ -150,23 +178,36 @@ void k5fsk_rx_feed(k5fsk_rx_t *d, const int16_t *s, size_t n, k5fsk_packet_fn pa
 		int32_t x = s[i];
 		d->lp += (int32_t)(((int64_t)(x * 256 - d->lp) * d->a) >> 16);
 		int32_t hp = x - (d->lp >> 8);
-		bool l = hp > 0;
-		if (l != d->last) {	// a transition: pull the clock toward it (0.5)
-			d->last = l;
-			int32_t off = (int32_t)(d->ph - HALF);
-			d->ph -= (uint32_t)(int32_t)(((int64_t)off * 38) >> 8);
+		bool sign = hp > 0, cross = sign != d->last;
+		uint32_t back = 0;	// how long ago the zero crossing was, in clock phase (linear between the samples)
+		if (cross) {
+			d->last = sign;
+			if (hp != d->prevhp)
+				back = (uint32_t)(((int64_t)hp * d->step) / (hp - d->prevhp));
 		}
-		if (d->ph > WIN_HI || d->ph < WIN_LO) {
-			d->acc += hp;
-			d->cnt++;
-		}
-		uint32_t p0 = d->ph;
-		d->ph += d->step;
-		if (p0 < HALF && d->ph >= HALF) {
-			int32_t soft = d->cnt != 0 ? d->acc / (int32_t)d->cnt : 0;
-			d->acc = 0;
-			d->cnt = 0;
-			chip(d, soft, packet, ctx);
+		d->prevhp = hp;
+		for (unsigned k = 0; k < K5FSK_LANES; k++) {
+			k5fsk_lane_t *l = &d->lane[k];
+			if (cross) {	// an edge: pull this lane's clock toward it
+				int32_t off = (int32_t)(l->ph - back - HALF - LANE_OFFSET[k]);
+				l->ph -= (uint32_t)(int32_t)(((int64_t)off * 38) >> 8);
+			}
+			if (l->ph > WIN_HI || l->ph < WIN_LO) {
+				l->acc += hp;
+				l->cnt++;
+			}
+			// once per clock cycle, after the window (an edge's pull can't make it twice)
+			if (l->armed && l->ph >= EMIT && l->ph < EMIT_END) {
+				int32_t soft = l->cnt != 0 ? l->acc / (int32_t)l->cnt : 0;
+				l->acc = 0;
+				l->cnt = 0;
+				l->armed = false;
+				chip(d, l, soft, packet, ctx);
+			}
+			uint32_t p0 = l->ph;
+			l->ph += d->step;
+			if (l->ph < p0)
+				l->armed = true;
 		}
 	}
 }
