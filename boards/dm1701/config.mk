@@ -43,3 +43,5 @@ BOARD_UNSUPPORTED += FAULT_TRACE	# needs a host UART: the host port is USB, and 
 #
 # board.toml's "chinese" ci extra builds exactly that. The web flasher offers Chinese to a browser that asks for it
 # (docs/user/02-installing.md); the build fits without dropping Spanish (docs/user/23-radios.md)
+# mallu: the UV-K5 mallu screens with the DMR functions (MALLU.md)
+CONFIG_UI_MALLU ?= y

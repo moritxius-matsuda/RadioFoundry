@@ -321,6 +321,11 @@
 #ifndef CONFIG_RX_EXT
 #define CONFIG_RX_EXT			1
 #endif
+// The mallu front end in place of ui_app.c (config/features.mk)
+#ifndef CONFIG_UI_MALLU
+#define CONFIG_UI_MALLU			0
+#endif
+
 #ifndef CONFIG_APRS
 #define CONFIG_APRS			CONFIG_FM
 #endif

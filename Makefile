@@ -174,6 +174,10 @@ APP_SRC := $(filter-out core/mbe/mbe2400%.c,$(APP_SRC))
 else ifneq ($(CONFIG_AIR),y)
 APP_SRC += core/fec/golay.c
 endif
+# The mallu front end replaces RadioFoundry's (config/features.mk, CONFIG_UI_MALLU)
+ifeq ($(CONFIG_UI_MALLU),y)
+APP_SRC := $(filter-out $(foreach f,app menus screens dual aprs find gps position satellite,core/ui/ui_$(f).c),$(APP_SRC))
+endif
 # The fast codeplug protocol (core/cps is globbed with CPS_OPENFW): only with its own switch
 ifneq ($(CONFIG_CPS_FAST),y)
 APP_SRC := $(filter-out core/cps/cps_fast.c core/cps/cps_lz4.c,$(APP_SRC))

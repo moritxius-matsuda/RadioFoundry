@@ -15,6 +15,9 @@
 
 # analog FM receive and transmit
 CONFIG_FM ?= y
+# The mallu front end (core/ui/ui_mallu.c): the UV-K5 mallu screens with the DMR functions, in place of ui_app.c
+# and the screens it drives (needs DMR; MALLU.md)
+CONFIG_UI_MALLU ?= n
 # CTCSS / DCS encode and decode (needs FM)
 CONFIG_SUBTONE ?= $(CONFIG_FM)
 # DMR Tier II voice: modem driver, call stack, AMBE FEC, vocoder hosting
@@ -576,7 +579,8 @@ CONFIG_DMR_DATA_CORE := $(if $(strip $(foreach f,DMR_SMS DMR_ARS DMR_LRRP DMR_SI
 # Derived: the position service (core/position) is built for the GPS and for everything that reports our position
 CONFIG_POSITION := $(if $(strip $(foreach f,GPS APRS DMR_LRRP DMR_GPS,$(call feature_on,$(f)))),y,n)
 
-FEATURE_DEFS := $(foreach f,$(FEATURES) DMR_DATA_CORE POSITION AIR IMBE MBE,-DCONFIG_$(f)=$(if $(call feature_on,$(f)),1,0))
+$(if $(and $(call feature_on,UI_MALLU),$(if $(call feature_on,DMR),,x)),$(error CONFIG_UI_MALLU=y needs CONFIG_DMR=y))
+FEATURE_DEFS := $(foreach f,$(FEATURES) DMR_DATA_CORE POSITION AIR IMBE MBE UI_MALLU,-DCONFIG_$(f)=$(if $(call feature_on,$(f)),1,0))
 
 ## Numeric build values (board config.mk sets the defaults; the command line overrides)
 # Display safe area in pixels: edges hidden by the bezel or lens. CONFIG_DISPLAY_INSET sets all four
