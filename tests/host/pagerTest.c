@@ -44,18 +44,19 @@ static void put_word(uint32_t w, int amp)
 		put_bit((int)((w >> i) & 1u), amp);
 }
 
-// a batch with one alphanumeric page to ric, the rest idle
+// one alphanumeric page to ric, in as many batches as it takes (a long page runs on into the next batch), the rest
+// idle
 static void put_page(uint32_t ric, const char *text, int amp)
 {
-	uint32_t cw[16];
-	for (int i = 0; i < 16; i++)
+	uint32_t cw[64];
+	for (int i = 0; i < 64; i++)
 		cw[i] = 0x7A89C197u;
 	int at = (int)(ric & 7u) * 2;
 	cw[at++] = pager_cw_make(((ric >> 3) << 2) | 3u);
 	uint32_t bits = 0;
 	int nb = 0;
-	for (const char *c = text; *c || nb; c++) {
-		uint8_t ch = *c ? (uint8_t)*c : 0x04;	// EOT pads the last word
+	for (const char *c = text;; c++) {
+		uint8_t ch = *c ? (uint8_t)*c : 0x04;	// EOT ends the text
 		for (int k = 0; k < 7; k++) {
 			bits = (bits << 1) | ((ch >> k) & 1u);
 			if (++nb == 20) {
@@ -71,11 +72,14 @@ static void put_page(uint32_t ric, const char *text, int amp)
 		bits <<= 20 - nb;
 		cw[at++] = pager_cw_make((1u << 20) | bits);
 	}
+	int batches = (at + 15) / 16;
 	for (int i = 0; i < 576; i++)
 		put_bit(i & 1, amp);
-	put_word(0x7CD215D8u, amp);
-	for (int i = 0; i < 16; i++)
-		put_word(cw[i], amp);
+	for (int b = 0; b < batches; b++) {
+		put_word(0x7CD215D8u, amp);
+		for (int i = 0; i < 16; i++)
+			put_word(cw[b * 16 + i], amp);
+	}
 	for (int i = 0; i < 64; i++)
 		put_bit(i & 1, amp);
 }
