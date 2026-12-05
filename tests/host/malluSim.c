@@ -58,7 +58,7 @@ bool packet_connect(const char *call, const char *via, uint32_t now_ms)
 	pk.v.event = AX25L_EV_CONNECTED;
 	pk.v.events++;
 	pk.v.last_ms = now_ms;
-	pk.rx = "*** Connected to nodeWelcome to the packet node.Type HELP for the commands.=>";
+	pk.rx = "*** Connected to node\rWelcome to the packet node.\rType HELP for the commands.\r=>";
 	return true;
 }
 
@@ -81,8 +81,7 @@ size_t packet_read(char *out, size_t max)
 {
 	size_t n = 0;
 	while (pk.rx != NULL && *pk.rx && n < max) {
-		out[n++] = *pk.rx == '' ? '
-' : *pk.rx;
+		out[n++] = *pk.rx == '\r' ? '\n' : *pk.rx;
 		pk.rx++;
 	}
 	return n;
