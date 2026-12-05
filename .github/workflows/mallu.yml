@@ -24,8 +24,8 @@ jobs:
         run: tools/checkout-submodules.sh
       - name: Host tests (K5 SMS, APRS, radio core with APRS)
         run: |
-          make -C tests/host -j4 k5smsTest aprsTest aprsRadioTest radioCoreTestAprs
-          cd tests/host && ./k5smsTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs
+          make -C tests/host -j4 k5smsTest aprsTest aprsRadioTest radioCoreTestAprs settingsTest
+          cd tests/host && ./k5smsTest && ./aprsTest && ./aprsRadioTest && ./radioCoreTestAprs && ./settingsTest
 
   dm1701:
     runs-on: ubuntu-24.04
