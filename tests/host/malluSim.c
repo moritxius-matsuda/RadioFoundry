@@ -9,8 +9,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "sim/ui_sim.h"
-#include "ui_nav.h"
-#include "ui_app.h"
+#include "ui/ui_nav.h"
+#include "ui/ui_app.h"
 
 // What the simulator reads of RadioFoundry's own front end, which this build leaves out
 ui_state_t ui_st;

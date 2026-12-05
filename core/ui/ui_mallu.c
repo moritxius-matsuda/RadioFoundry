@@ -325,7 +325,7 @@ static void draw_main(void)
 	centered(width(HUGE, big) <= W - 4 ? HUGE : BIG, 0, W, 10, big, false);
 
 	// frequency and shift
-	char line[40];
+	char line[64];
 	if (big != f) {
 		snprintf(line, sizeof line, "%s", f);
 	} else {
@@ -1633,7 +1633,7 @@ static void who(char *out, size_t n, const ui_event_t *ev)
 
 static void handle_event(const ui_event_t *ev)
 {
-	char w[20], b[48];
+	char w[20], b[72];
 	who(w, sizeof w, ev);
 	switch (ev->kind) {
 	case UI_EV_MESSAGE:
