@@ -1761,7 +1761,7 @@ static void open_app(uint8_t a)
 {
 	switch (a) {
 	case APP_SMS: sms_sel = 0; scr = S_SMS; break;
-	case APP_SETTINGS: m_col = 0; scr = S_MENU; break;
+	case APP_SETTINGS: m_col = m_group = m_item = 0; scr = S_MENU; break;
 	case APP_CONTACTS: open_list(S_CONTACTS); break;
 	case APP_ZONES: open_list(S_ZONES); break;
 	case APP_FC: fc_open(); break;
@@ -1913,7 +1913,7 @@ static void key_main(const input_event_t *ev)
 		break;
 	case ACT_SELECT:
 		if (lng) {
-			m_col = 0;
+			m_col = m_group = m_item = 0;	// opens on the first group, as the launcher does
 			scr = S_MENU;
 		} else {
 			app_sel = 0;	// like the K5 menu: always opens on the first entry
