@@ -3040,6 +3040,17 @@ void ui_app_init(void)
 	qv_load();
 	quad = false;
 	visit_pos = -1;
+#if CONFIG_PACKET
+	pk_call[0] = pk_via[0] = pk_line[0] = pk_log[0][0] = 0;
+	pk_head = pk_scroll = pk_field = 0;
+	pk_n = 1;
+	pk_pos = -1;
+	pk_gave_up = pk_ask_disc = false;
+#endif
+#if CONFIG_APRS
+	net_mode = NM_GROUPS;
+	net_to[0] = net_in[0] = net_ans[0] = 0;
+#endif
 #if CONFIG_APRS_RX
 	pager_apply();
 #endif
