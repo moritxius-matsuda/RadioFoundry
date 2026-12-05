@@ -1379,6 +1379,7 @@ static void key_main(const input_event_t *ev)
 			m_col = 0;
 			scr = S_MENU;
 		} else {
+			app_sel = 0;	// like the K5 menu: always opens on the first entry
 			scr = S_LAUNCH;
 		}
 		break;
