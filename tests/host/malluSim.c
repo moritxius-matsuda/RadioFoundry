@@ -12,6 +12,7 @@
 #include "ui/ui_nav.h"
 #include "ui/ui_app.h"
 #include "ui/ui_svc.h"
+#include "settings/settings.h"
 
 // What the simulator reads of RadioFoundry's own front end, which this build leaves out
 ui_state_t ui_st;
@@ -27,6 +28,17 @@ bool ui_svc_id_profile_get(uint8_t slot, uint32_t *id, char call[CODEPLUG_RADIO_
 }
 bool ui_svc_id_profile_use(uint32_t id, const char *call) { (void)id; (void)call; return true; }
 uint32_t input_idle_ms(void) { return 0; }
+// The settings store (core/settings), which the simulator leaves out: a record in RAM
+static settings_t sim_settings;
+uint32_t settings_read_field(size_t offset, size_t size)
+{
+	uint32_t v = 0;
+	if (offset + size <= sizeof sim_settings && size <= sizeof v)
+		memcpy(&v, (const uint8_t *)&sim_settings + offset, size);
+	return v;
+}
+settings_t *settings_begin(void) { return &sim_settings; }
+void settings_end(uint32_t now_ms) { (void)now_ms; }
 
 static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "01-splash", "splash", NULL },
@@ -51,6 +63,12 @@ static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "20-channels", "ok 5", "channels" },
 	{ "21-locked", "long:ctx", "home" },
 	{ "22-alert", "alert:2621234,DL1ABC", "home" },
+	{ "23-quad-scan", "long:quick wait:600", "home" },
+	{ "24-vfo-b", "user1 ctx 3", "home" },
+	{ "25-freq-search", "ok 6 wait:300", "freq-search" },
+	{ "26-pager", "ok 7", "pager" },
+	{ "27-settings-pager", "long:ok down down down down ok", "settings" },
+	{ "28-launcher-end", "ok up", "launcher" },
 };
 
 int main(int argc, char **argv)

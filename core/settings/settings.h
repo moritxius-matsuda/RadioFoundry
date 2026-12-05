@@ -263,7 +263,15 @@ typedef struct {
 	// DMR AES: the end of the MI positions reserved for our overs (dmrAesSeq_t, dmr-voice.md 5.1; appended: an older
 	// record reads 0, no position yet). A restart starts here, past every position sent
 	uint32_t aes_mi_res;
+	// mallu front end (core/ui/ui_mallu.c; appended: an older record reads 0 = the defaults)
+	uint32_t mallu_vfo_hz[4];	// VFO A-D, 0 = the default frequency
+	uint32_t pager_ric[2];		// POCSAG RICs (core/aprs/pager.h), 0 = unused
+	uint8_t mallu_flags;		// SETTINGS_MALLU_* bits
+	uint8_t mallu_vfo_sel;		// the VFO in use, 0-3
+	uint8_t mallu_res[2];		// 0
 } settings_t;
+
+#define SETTINGS_MALLU_PAGER	0x01u	// POCSAG receive on
 
 // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
 // needs are written, each with its own length, so settings_t grows by appending fields; the record's page field

@@ -15,6 +15,7 @@
 #if CONFIG_APRS_RX
 #include "usbaudio/audio_mux.h"
 #include "aprs/k5sms.h"
+#include "aprs/pager.h"
 #endif
 #include "settings/settings.h"
 
@@ -1052,7 +1053,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 			 (own || rx_by_stream());
 	// K5 SMS (DTMF) on whatever FM channel the radio is on, when turned on
 	bool want_k5 = aprs_s.cfg.k5sms && r->fm_rx && (own || rx_by_stream());
-	bool want = want_aprs || want_k5;
+	// POCSAG pages and the CTCSS finder (pager.h) on the same audio
+	bool want_pager = pager_wanted() && r->fm_rx && (own || rx_by_stream());
+	bool want = want_aprs || want_k5 || want_pager;
 	k5sms_set_opts(aprs_s.cfg.k5_flags);
 	k5sms_tick(aprs_s.me_ok ? aprs_s.me.call : "", now_ms);
 	// The wait only after a refusal: an old rx_retry_ms compared 24.8 days later would read as in the future
@@ -1069,6 +1072,7 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 		aprs_s.rx_retry_wait = !ok;
 		if (ok) {
 			k5sms_rx_start(own ? h->rx_rate_hz : 8000u);
+			pager_rx_start(own ? h->rx_rate_hz : 8000u);
 		}
 		if (!ok) {
 			aprs_s.rx_start_fails++;
@@ -1088,6 +1092,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 				aprs_rx_audio(buf, k, now_ms);
 			}
 			k5sms_rx_audio(buf, k, now_ms);
+			if (want_pager) {
+				pager_rx_audio(buf, k, now_ms);
+			}
 		}
 	} else if (aprs_s.rx_running) {
 		const int16_t *pcm;
@@ -1098,6 +1105,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
 				aprs_rx_audio(pcm, k, now_ms);
 			}
 			k5sms_rx_audio(pcm, k, now_ms);
+			if (want_pager) {
+				pager_rx_audio(pcm, k, now_ms);
+			}
 			audio_mux_aprs_consume(k);
 		}
 	}

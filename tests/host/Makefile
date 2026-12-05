@@ -246,7 +246,7 @@ TESTS   += aprsTest
 NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
 POSLIB  := $(CORE)/position/position.c $(NMEALIB)
 APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
-           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c
+           $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/pager.c
 
 aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
 	$(CC) $(CFLAGS) -o $@ aprsTest.c $(APRSLIB) $(NMEALIB) -lm
@@ -256,6 +256,12 @@ TESTS   += k5smsTest
 
 k5smsTest: k5smsTest.c $(CORE)/aprs/k5sms.c $(CORE)/aprs/k5sms.h
 	$(CC) $(CFLAGS) -o $@ k5smsTest.c $(CORE)/aprs/k5sms.c -lm
+
+# POCSAG pages and the CTCSS finder on synthesized receive audio
+TESTS   += pagerTest
+
+pagerTest: pagerTest.c $(CORE)/aprs/pager.c $(CORE)/aprs/pager.h
+	$(CC) $(CFLAGS) -o $@ pagerTest.c $(CORE)/aprs/pager.c -lm
 
 run: $(TESTS)
 	./spkAuxTest
@@ -297,6 +303,7 @@ run: $(TESTS)
 	./sfrTest
 	./aprsTest
 	./k5smsTest
+	./pagerTest
 	$(PYTHON) satelliteTleTest.py
 ifneq ($(TSHARK),)
 	@# Independent check of the frames the gateway sent: no malformed packets or bad checksums
@@ -790,9 +797,9 @@ uiSim: uiSim.c $(UIDEPS) $(CJK)
 
 # The mallu front end (core/ui/ui_mallu.c) in the simulator, without RadioFoundry's screens: malluSim renders its
 # scenes on the DM-1701's panel (out/mallu/*.png)
-MALLUSRC := $(filter-out $(addprefix $(CORE)/ui/,ui_app.c ui_menus.c ui_find.c ui_aprs.c ui_position.c ui_gps.c 	ui_satellite.c ui_dual.c ui_screens.c),$(UIAPP)) $(CORE)/ui/ui_mallu.c
-malluSim: malluSim.c $(UIDEPS) $(CORE)/ui/ui_mallu.c
-	$(CC) $(UIFLAGS) -DCONFIG_UI_MALLU=1 -o $@ malluSim.c $(MALLUSRC) -lz
+MALLUSRC := $(filter-out $(addprefix $(CORE)/ui/,ui_app.c ui_menus.c ui_find.c ui_aprs.c ui_position.c ui_gps.c 	ui_satellite.c ui_dual.c ui_screens.c),$(UIAPP)) $(CORE)/ui/ui_mallu.c $(CORE)/aprs/pager.c
+malluSim: malluSim.c $(UIDEPS) $(CORE)/ui/ui_mallu.c $(CORE)/aprs/pager.c
+	$(CC) $(UIFLAGS) -DCONFIG_UI_MALLU=1 -o $@ malluSim.c $(MALLUSRC) -lz -lm
 
 # The beep reel (tools/beep_reel.py). BEEP_DIR picks the beep.c and beep.h to build with, so CI can build the base
 # commit's beeps for a before and after comparison. We copy that beep.h into out/beep/radio/ and put out/beep first on
