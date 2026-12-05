@@ -33,7 +33,7 @@ static void put_bit(int b, int amp)
 	while (ph >= 1.0 && na < sizeof audio / sizeof audio[0]) {
 		double x = b ? -amp : amp;
 		lp += (x - lp) * 0.35;
-		audio[na++] = (int16_t)(lp + noise(amp / 5) + 300);
+		audio[na++] = (int16_t)(lp + noise(abs(amp) / 5) + 300);
 		ph -= 1.0;
 	}
 }
