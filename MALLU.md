@@ -35,7 +35,9 @@ SMS: Empfänger nur Ziffern = DMR privat, `TG123` = Sprechgruppe, Rufzeichen = K
 
 | Funktion | Wo |
 |---|---|
-| K5-SMS (DTMF), kompatibel zur mallu-Firmware des UV-K5 | SMS > Write SMS, Empfänger = Rufzeichen |
+| K5-SMS (DTMF oder FSK), kompatibel zur mallu-Firmware des UV-K5 | SMS > Write SMS, Empfänger = Rufzeichen |
+| K5-SMS als FSK senden (1,2 s statt 10 s) | Settings > SMS > K5 mode: FSK |
+| FSK-Polarität / Byte- und Bitfolge, falls nichts ankommt | Settings > SMS > FSK invert, FSK order |
 | K5-SMS empfangen | Settings > SMS > K5 receive: ON |
 | K5-SMS über Digipeater (VIA1/VIA2) | Text beginnt mit `[DB0ABC] ` oder `[DB0ABC,DB0XYZ] ` |
 | Selbst K5-Digipeater sein | Settings > SMS > Digipeater: ON |
@@ -57,7 +59,11 @@ nicht.
 
 ## K5-SMS
 
-- Auf dem K5: `Data Mode = DTMF ALL` (DTMF-SMS auf jedem Kanal) oder `DTMF` (nur Relaiskanäle).
+- Auf dem K5: `Data Mode = DTMF ALL` (DTMF-SMS auf jedem Kanal), `DTMF` (nur Relaiskanäle) oder `FSK2`
+  (FSK, schnell; braucht mallu ab dieser Version auf dem K5). Der DM-1701 empfängt beides; gesendet wird nach
+  *K5 mode*.
+- FSK: Kommt beim K5 nichts an, *FSK invert* umschalten, dann *FSK order* 1 bis 4 durchprobieren. Die Byte- und
+  Bitfolge lernt der DM-1701 aus jedem empfangenen FSK-Paket selbst, die Polarität nicht.
 - Beide Geräte auf demselben FM-Kanal. Rufzeichen = APRS-Rufzeichen ohne SSID.
 - Protokoll: [docs/spec/k5sms.md](docs/spec/k5sms.md). Empfang hält den Empfänger wach (kein Stromsparen).
 

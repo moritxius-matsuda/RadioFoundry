@@ -52,6 +52,35 @@ parts of the answer received so far.
 - On the user's FM channel, with its transmit CTCSS or DCS. A DMR or receive-only channel sends nothing.
 - A pause of 250 ms ends a received packet. An odd digit count or fewer than 12 digits is dropped.
 
+### 2.1 FSK
+
+The second form, about 1.2 s per packet instead of 10 s. The handheld's mallu firmware sends it from its FSK chip
+in raw mode (Data Mode `FSK2`).
+
+| Part | Content |
+|---|---|
+| Chips | direct FSK, 1200 chips/s, +deviation = 1 |
+| Preamble | `0xAA` bytes (chips 1 0 1 0 ...): 24 from us, fewer from the handheld |
+| Sync | `0xA559` twice (`0xC2` Manchester coded) |
+| Payload | the 72 packet bytes, each Manchester coded into a 16-bit word: bit 1 = chips 1 0, bit 0 = chips 0 1, most significant bit first |
+| Tail | `0xAAAA` |
+
+No whitening, no chip CRC: the packet's own CRC (section 1) decides. Manchester keeps the signal off the
+frequencies an FM receiver's sub-audio high-pass and de-emphasis remove.
+
+The chip puts a 16-bit word on the air in an order and polarity that are not documented. The receiver tries all
+eight variants (bit 0 low byte first, bit 1 least significant bit first, bit 2 inverted) and keeps the byte and bit
+order of the last good packet for sending. The polarity is not learned (the receive filters can flip what it looks
+like) and comes from a setting.
+
+Receiver: the audio's baseline is taken off with a 30 Hz low-pass, zero crossings pull four chip clocks that sample
+0, 0.1, 0.2 and 0.3 chip later. A clock looks for 13 of 15 changes ahead of the sync, then the sync's 16 chip pairs
+with one wrong at most. Every payload bit is "first chip higher than the second". The first clock whose packet has
+magic and CRC right wins, the others drop the frame. DTMF digits coming in drop a sync found meanwhile; a frame holds
+back our own sending for 1.3 s at most.
+
+Sending: the FM carrier's offset is stepped by the deviation (2.4 kHz) for every chip, the microphone muted.
+
 ## 3. Exchange
 
 - A MSG to our callsign is answered with an ACK (same id) 300 ms after it ends, also for a repeat.
@@ -69,8 +98,10 @@ parts of the answer received so far.
 
 ## 4. Radio
 
-- Settings > APRS: K5 SMS speed (Normal, Fast, Slow), K5 SMS digipeater, K5 SMS for others (settings_t.k5_flags,
-  K5SMS_OPT_*).
+- Settings > APRS: K5 SMS speed (Normal, Fast, Slow), K5 SMS digipeater, K5 SMS for others, K5 mode (DTMF, FSK),
+  FSK invert, FSK order (settings_t.k5_flags, K5SMS_OPT_*). FSK is sent only by a radio whose `hal_radio_t` has
+  `tx_fsk`; otherwise DTMF.
+- Both forms are always received.
 - Receiving: Settings > APRS > Receive K5 SMS. A DTMF decoder (Goertzel, 12.5 ms blocks) runs on the FM receive
   audio of the channel in use. It keeps the receiver awake (no battery saving), as APRS receive does.
 - Messages appear in the APRS message list with message number `K5`. A reply goes back as a K5 SMS.
