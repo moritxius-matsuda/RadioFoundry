@@ -39,6 +39,7 @@
 #define K5SMS_ACK_DELAY_MS	300u
 #define K5SMS_PATH_HEAD		15u	// PATH text: VIA1[7], VIA2[7] (spaces = none), hop (0 = from the writer), then the text
 #define K5SMS_FSK_DEV_HZ	2400u	// FSK deviation either way
+#define K5SMS_FSK_HOLD_MS	1300u	// how long a frame takes on the air (1392 chips at 1200 Bd), a bit more
 #define K5SMS_NET_PARTS		20u	// the most parts of an Internet answer we take
 
 // Options (Settings > APRS > K5 SMS: settings_t.k5_flags)

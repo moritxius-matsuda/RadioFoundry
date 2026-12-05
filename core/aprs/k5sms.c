@@ -245,6 +245,8 @@ static struct {
 	uint16_t nn;
 	k5fsk_rx_t fsk;
 	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: the setting, then what we last heard
+	bool fsk_hold;		// a frame is coming in: we keep quiet until fsk_until at most
+	uint32_t fsk_until;
 	struct {
 		uint8_t id;
 		char from[K5SMS_CALL_LEN + 1];
@@ -669,6 +671,14 @@ void k5sms_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
 		return;
 	k5sms_dtmf_feed(&k.dtmf, s, n, on_digit, NULL);
 	k5fsk_rx_feed(&k.fsk, s, n, on_fsk, &now_ms);
+	if (k.nn != 0 && k5fsk_rx_busy(&k.fsk))
+		k5fsk_rx_init(&k.fsk, k.dtmf.rate);	// DTMF digits are coming in: what the FSK receiver found is a false sync
+	if (!k5fsk_rx_busy(&k.fsk)) {
+		k.fsk_hold = false;
+	} else if (!k.fsk_hold) {	// a frame is never longer than this, also when the audio stops coming
+		k.fsk_hold = true;
+		k.fsk_until = now_ms + K5SMS_FSK_HOLD_MS;
+	}
 	if (k.nn != 0 && k.dtmf.quiet >= k.dtmf.rate / (1000u / K5SMS_END_MS))
 		end_packet(now_ms);
 }
@@ -681,7 +691,7 @@ void k5sms_rx_stop(void)
 
 bool k5sms_tx_pending(uint32_t now_ms)
 {
-	if (k.me[0] == '\0' || k.sending != 0 || k.nn != 0 || (k.rx_on && k5fsk_rx_busy(&k.fsk)))
+	if (k.me[0] == '\0' || k.sending != 0 || k.nn != 0 || (k.rx_on && k.fsk_hold && (int32_t)(now_ms - k.fsk_until) < 0))
 		return false;	// no callsign, or a packet is coming in
 	return (k.ack_active && (int32_t)(now_ms - k.ack_at) >= 0) ||
 	       (k.out_active && !k.wait_ack && (int32_t)(now_ms - k.next_ms) >= 0);
