@@ -7,8 +7,14 @@
 // entry points of ui_app.h, ui_notify and the splash are implemented here; ui.c runs them as before.
 //
 // Keys (UV-K5 name: DM-1701 key): MENU = green, EXIT = red, UP / DOWN = arrows and the channel knob, * = star,
-// F = #, the digits. Side keys: SK2 short = DMR timeslot / FM bandwidth, SK2 long = hear all, SK3 = TX power,
-// P1 (left) = VFO / channel, P2 (right) = talk group entry.
+// F = #, the digits. As on the K5: F then a digit, or the digit held, is what is printed on the K5's key (0 FM / DMR
+// here, 1 band, 2 A / B, 3 VFO / MR, 4 frequency search, 5 Internet, 6 power, 7 VOX, 8 reverse (held: the repeater
+// shift), 9 SMS); * scans, * held is the quad scan. # held opens the contacts, # twice locks and unlocks the keys.
+// Side keys: SK2 = the 1750 Hz burst in FM, the timeslot in DMR; SK2 held = save the channel in FM, hear all in DMR;
+// SK3 = TX power; P1 (left) = VFO / channel; P2 (right) = talk group entry.
+//
+// The main screen has two panes, A left and B right, as the K5's two VFOs: each a channel of any zone or a VFO, the
+// selected one framed. The radio is on the selected one; with dual watch on it listens to both.
 //
 // The K5's extras: VFO A-D with quad scan (* long), a frequency search with CTCSS, a POCSAG pager, and channels
 // named "GW <call>" or "PKT" that K5 SMS to that gateway and APRS messages visit on their own and leave again.
@@ -64,6 +70,8 @@ void ui_crit_exit(void);
 #define NOTE_MS		2500u
 
 static int W, H;
+
+#define ST_OFF(f)	offsetof(settings_t, f)
 
 static void fill(int x, int y, int w, int h, bool ink) { gfx_fill(x, y, w, h, ink ? INK : GLASS); }
 
@@ -310,108 +318,363 @@ static uint16_t unread_count(void)
 	return n;
 }
 
+// --- the two panes (dual watch, docs/ux/dual-watch.md): A left, B right, as the K5's two VFOs, each a channel of
+// any zone or one of the two VFOs. The radio is on the selected one. The other is kept as UI_SET_DUAL_B's code (a
+// channel number, or UI_DUAL_B_VFO + which VFO), with UI_DUAL_ON while the watch is wanted and UI_DUAL_B_SEL when B
+// is the selected pane ---
+
+#define DW_PAUSE_MS	3000u	// a key on the main screen holds the watch off this long
+#define PANE_READ_MS	2000u	// the other pane's channel is read again this often (its VFO may have changed)
+
+static uint8_t psel;		// the selected pane: 0 A (left), 1 B (right)
+static bool dw;			// dual watch wanted
+static int32_t other_code;	// the other pane, 0 = none yet
+static int32_t sel_code;	// the selected pane, as last seen on the radio
+static channel_t other_ch, sel_ch;	// what a pane shows while the radio is not on it
+static bool other_ok, sel_ok, sel_vfo;
+static uint16_t other_pos, sel_pos;	// position in the zone on view + 1 (CHnnn), 0 = not in it
+static char other_tg[24];	// the other pane's talk group (DMR)
+static uint32_t other_at, dw_hold;
+static zone_t pz;		// a zone read for the panes (the lists have their own)
+
+static bool code_is_vfo(int32_t c) { return c >= (int32_t)UI_DUAL_B_VFO && c <= (int32_t)UI_DUAL_B_VFO2; }
+
+static int32_t view_code(void)
+{
+	return V->vfo ? (int32_t)UI_DUAL_B_VFO + (V->vfo_index & 1) : (int32_t)V->channel_number;
+}
+
+// The watch has the radio on the other pane now
+static bool on_other(void) { return V->scan == 3u && other_code != 0 && view_code() == other_code; }
+
+static void pane_save(void)
+{
+	(void)ui_svc_setting_set(UI_SET_DUAL_B,
+		(other_code & UI_DUAL_CODE) | (dw ? UI_DUAL_ON : 0) | (psel ? UI_DUAL_B_SEL : 0));
+}
+
+static void ref_here(ui_dual_ref_t *r)
+{
+	*r = (ui_dual_ref_t){ .vfo = V->vfo, .zone = V->zone_index,
+			      .pos = V->vfo ? (uint16_t)(V->vfo_index & 1u) : V->zone_pos };
+}
+
+static bool ref_same(const ui_dual_ref_t *a, const ui_dual_ref_t *b)
+{
+	return a->vfo == b->vfo && a->pos == b->pos && (a->vfo || a->zone == b->zone);
+}
+
+// Where a code is: a VFO, or the channel, looked for in the zone on view first
+static bool code_ref(int32_t code, ui_dual_ref_t *r)
+{
+	if (code_is_vfo(code)) {
+		*r = (ui_dual_ref_t){ .vfo = true, .zone = 0, .pos = (uint16_t)(code - (int32_t)UI_DUAL_B_VFO) };
+		return true;
+	}
+	const uint16_t n = codeplug_zone_count();
+	for (uint16_t k = 0; code > 0 && k < n; k++) {
+		const uint16_t zi = (uint16_t)((V->zone_index + k) % n);
+		if (!codeplug_zone(zi, &pz))
+			continue;
+		for (uint16_t p = 0; p < pz.count; p++) {
+			if (pz.channels[p] == (uint16_t)code) {
+				*r = (ui_dual_ref_t){ .vfo = false, .zone = zi, .pos = p };
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static void other_load(void)
+{
+	other_ok = false;
+	other_pos = 0;
+	other_tg[0] = 0;
+	if (code_is_vfo(other_code)) {
+		other_ok = ui_svc_vfo_get((uint8_t)(other_code - (int32_t)UI_DUAL_B_VFO), &other_ch);
+	} else if (other_code > 0 && codeplug_channel((uint16_t)other_code, &other_ch)) {
+		other_ok = true;
+		if (codeplug_zone(V->zone_index, &pz)) {
+			for (uint16_t p = 0; p < pz.count; p++) {
+				if (pz.channels[p] == (uint16_t)other_code) {
+					other_pos = (uint16_t)(p + 1u);
+					break;
+				}
+			}
+		}
+	}
+	contact_t k;
+	if (other_ok && other_ch.contact != 0 && codeplug_contact(other_ch.contact, &k))
+		snprintf(other_tg, sizeof other_tg, "%s %lu", k.type == CONTACT_PRIVATE ? "PC" : "TG", (unsigned long)k.id);
+}
+
+// Every tick: the selected pane follows the radio while it is on it; the other is read again now and then
+static void pane_tick(void)
+{
+	if (V == &view_none)
+		return;
+	if (!on_other()) {
+		sel_code = view_code();
+		sel_ch = V->ch;
+		sel_ok = true;
+		sel_vfo = V->vfo;
+		sel_pos = V->vfo ? 0u : (uint16_t)(V->zone_pos + 1u);
+		if ((int32_t)(now - other_at) >= 0) {
+			other_load();
+			other_at = now + PANE_READ_MS;
+			dirty = true;
+		}
+	}
+	// dual watch: on again once the keys have been left alone, back on the main screen with nothing else going
+	if (!dw || V->scan != 0u || V->state == RS_TX || scr != S_MAIN || quad || entry != E_NONE || visit_pos >= 0 ||
+	    (int32_t)(now - dw_hold) < 0)
+		return;
+	ui_dual_ref_t ref[2];
+	ref_here(&ref[0]);
+	dw_hold = now + DW_PAUSE_MS;	// a refusal is tried again after the pause
+	if (code_ref(other_code, &ref[1]) && !ref_same(&ref[0], &ref[1]))
+		(void)ui_svc_dual(ref, 0);
+}
+
+// A key on the main screen: the watch stops on the selected pane, which the keys act on (the K5's dual watch too)
+static void dw_pause(void)
+{
+	if (V->scan == 3u)
+		ui_svc_dual(NULL, 0);
+	dw_hold = now + DW_PAUSE_MS;
+}
+
+// Put the radio on r, the other pane being keep. Through the dual watch, which reaches any zone and either VFO;
+// stopped again at once unless it is wanted
+static bool go_ref(const ui_dual_ref_t *r, const ui_dual_ref_t *keep)
+{
+	ui_dual_ref_t ref[2] = { *r, *keep };
+	if (ref_same(r, keep)) {	// both the same: the other pane becomes the other VFO
+		ref[1] = (ui_dual_ref_t){ .vfo = true, .zone = 0, .pos = (uint16_t)(r->vfo ? (r->pos ^ 1u) : 0u) };
+	}
+	if (!ui_svc_dual(ref, 0))
+		return false;
+	if (!dw)
+		ui_svc_dual(NULL, 0);
+	dw_hold = now + DW_PAUSE_MS;
+	return true;
+}
+
+// F 2 (the K5's A / B): the other pane becomes the selected one. A first B is the other VFO
+static void pane_switch(void)
+{
+	ui_dual_ref_t to, here;
+	if (on_other() ? !code_ref(sel_code, &here) : false)
+		return;
+	if (!on_other())
+		ref_here(&here);
+	if (!code_ref(other_code, &to))
+		to = (ui_dual_ref_t){ .vfo = true, .zone = 0, .pos = (uint16_t)(here.vfo ? (here.pos ^ 1u) : 1u) };
+	if (ref_same(&to, &here) || !go_ref(&to, &here)) {
+		set_note("NO OTHER VFO");
+		return;
+	}
+	// the panes swap roles: what the radio leaves is the other pane now
+	other_code = sel_code;
+	other_ch = sel_ch;
+	other_ok = sel_ok;
+	other_pos = sel_pos;
+	other_tg[0] = 0;
+	other_at = now + 1000u;
+	psel ^= 1u;
+	pane_save();
+	set_note(psel ? "VFO B" : "VFO A");
+}
+
+// F 3 (the K5's VFO / MR) on the selected pane: a channel goes to its VFO (A the first, B the second), the VFO back
+// to the channel it came from
+static void vfo_mr(void)
+{
+	if (V->vfo) {
+		radio_req_vfo(false);
+		return;
+	}
+	ui_dual_ref_t to = { .vfo = true, .zone = 0, .pos = psel }, keep;
+	if (!code_ref(other_code, &keep))
+		keep = (ui_dual_ref_t){ .vfo = true, .zone = 0, .pos = (uint16_t)(psel ^ 1u) };
+	if (!go_ref(&to, &keep))
+		radio_req_vfo(true);
+}
+
+static void dw_set(bool on)
+{
+	dw = on;
+	if (dw && other_code == 0)	// no B yet: the second VFO
+		other_code = (int32_t)UI_DUAL_B_VFO + (V->vfo ? ((V->vfo_index & 1) ^ 1) : 1);
+	if (!dw && V->scan == 3u)
+		ui_svc_dual(NULL, 0);
+	dw_hold = now;
+	pane_save();
+}
+
+static void pane_init(void)
+{
+	const int32_t v = ui_svc_setting_get(UI_SET_DUAL_B);
+	other_code = v & UI_DUAL_CODE;
+	if (other_code == UI_DUAL_CODE)
+		other_code = 0;
+	dw = (v & UI_DUAL_ON) != 0;
+	psel = (v & UI_DUAL_B_SEL) ? 1u : 0u;
+	other_ok = sel_ok = false;
+	other_at = dw_hold = 0;
+}
+
+static void pane_text(int x0, int w, int y, const font_t *f, const char *s, bool inverse)
+{
+	char fit[32];
+	gfx_text_fit(f, s, w - 8, fit, sizeof fit);
+	text(f, x0 + 4, y, fit, inverse);
+}
+
+// One pane: its letter and place, the name or frequency big, the frequency or the shift, the mode, the tones or the
+// talk group, the power. live: the radio is on it now, so the radio view's state (RX, TX, the caller) is its
+static void draw_pane(uint8_t i, int x0, int w)
+{
+	const bool sel = i == psel;
+	const bool live = sel != on_other();
+	const channel_t *c = live ? &V->ch : sel ? (sel_ok ? &sel_ch : NULL) : (other_ok ? &other_ch : NULL);
+	char t[40], f[16];
+	if (sel) {
+		frame(x0, 0, w, 72);
+		frame(x0 + 1, 0, w - 2, 72);
+	}
+	snprintf(t, sizeof t, " %c ", 'A' + i);
+	int x = text(TINY, x0 + 3, 2, t, sel) + 2;
+	bool vfo;
+	uint16_t pos;
+	if (live) {
+		vfo = V->vfo;
+		pos = V->vfo ? 0u : (uint16_t)(V->zone_pos + 1u);
+	} else if (sel) {
+		vfo = sel_vfo;
+		pos = sel_pos;
+	} else {
+		vfo = code_is_vfo(other_code);
+		pos = other_pos;
+	}
+	if (vfo)
+		snprintf(t, sizeof t, "VFO");
+	else if (pos)
+		snprintf(t, sizeof t, "CH%03u", (unsigned)pos);
+	else if (!sel && other_code > 0)
+		snprintf(t, sizeof t, "#%lu", (unsigned long)other_code);
+	else
+		t[0] = 0;
+	text(TINY, x, 2, t, false);
+	if (live && (V->state == RS_TX || V->state == RS_RX || (V->ch.mode == RADIO_MODE_DMR && V->dmr.state == RDMR_RX))) {
+		const char *m = V->state == RS_TX ? "TX" : "RX";
+		text(TINY, x0 + w - width(TINY, m) - 4, 2, m, true);
+	}
+	if (c == NULL) {
+		centered(SMALL, x0, w, 26, other_code != 0 ? "---" : "F 2", false);
+		if (other_code == 0)
+			centered(TINY, x0, w, 42, "= VFO B", false);
+		return;
+	}
+	const bool dmr = c->mode == RADIO_MODE_DMR;
+
+	// big: what is typed, else the name, else the frequency
+	fmt_freq(f, sizeof f, c->rx_hz);
+	const char *big = c->name[0] != 0 && !vfo ? c->name : f;
+	if (sel && entry != E_NONE) {
+		static const char *const PRE[] = { "", "CH", "", "TG" };
+		snprintf(t, sizeof t, "%s%s_", entry == E_TG && entry_private ? "PC" : PRE[entry], entry_buf);
+		big = t;
+	}
+	if (width(BIG, big) <= w - 6)
+		centered(BIG, x0, w, 12, big, false);
+	else
+		centered(SMALL, x0, w, 15, big, false);
+
+	// the frequency under a name, else the shift
+	char line[40];
+	if (big != f) {
+		snprintf(line, sizeof line, "%s", f);
+	} else if (c->tx_hz != c->rx_hz && c->tx_hz != 0) {
+		uint32_t d = c->tx_hz > c->rx_hz ? c->tx_hz - c->rx_hz : c->rx_hz - c->tx_hz;
+		snprintf(line, sizeof line, "%c%lu.%03lu", c->tx_hz > c->rx_hz ? '+' : '-', (unsigned long)(d / 1000000u),
+			 (unsigned long)(d % 1000000u / 1000u));
+	} else {
+		snprintf(line, sizeof line, "SIMPLEX");
+	}
+	centered(SMALL, x0, w, 30, line, false);
+
+	// the mode, with the slot and color code or the shift
+	if (dmr) {
+		snprintf(line, sizeof line, "DMR TS%u CC%u", (unsigned)(live ? V->dmr.ts : c->timeslot),
+			 (unsigned)(live ? V->dmr.cc : c->color_code));
+	} else if (big != f && c->tx_hz != c->rx_hz && c->tx_hz != 0) {
+		uint32_t d = c->tx_hz > c->rx_hz ? c->tx_hz - c->rx_hz : c->rx_hz - c->tx_hz;
+		snprintf(line, sizeof line, "%s %c%lu.%03lu", mode_name(c->mode), c->tx_hz > c->rx_hz ? '+' : '-',
+			 (unsigned long)(d / 1000000u), (unsigned long)(d % 1000000u / 1000u));
+	} else {
+		snprintf(line, sizeof line, "%s", mode_name(c->mode));
+	}
+	if (live && V->split == RADIO_SPLIT_REVERSE)
+		snprintf(line + strlen(line), sizeof line - strlen(line), " R");
+	pane_text(x0, w, 44, TINY, line, false);
+
+	// DMR: the talk group, or who talks now; FM: the tones
+	bool inv = false;
+	if (dmr && live) {
+		if (V->dmr.state == RDMR_RX || V->dmr.state == RDMR_RX_OTHER) {
+			const char *nm = V->dmr.alias[0] ? V->dmr.alias : V->dmr.call.src_name;
+			snprintf(line, sizeof line, "<%s", nm[0] ? nm : "");
+			if (!nm[0])
+				snprintf(line, sizeof line, "<%lu", (unsigned long)V->dmr.call.src);
+			inv = true;
+		} else {
+			snprintf(line, sizeof line, "%s %lu", V->dmr.target_private ? "PC" : "TG", (unsigned long)V->dmr.target_id);
+		}
+	} else if (dmr) {
+		snprintf(line, sizeof line, "%s", other_tg[0] && !sel ? other_tg : "");
+	} else if (c->rx_tone.type != TONE_NONE || c->tx_tone.type != TONE_NONE) {
+		char rt[10], tt[10];
+		fmt_tone(rt, sizeof rt, &c->rx_tone);
+		fmt_tone(tt, sizeof tt, &c->tx_tone);
+		if (strcmp(rt, tt) == 0)
+			snprintf(line, sizeof line, "CT %s", tt);
+		else
+			snprintf(line, sizeof line, "T%s R%s", tt, rt);
+	} else {
+		line[0] = 0;
+	}
+	pane_text(x0, w, 53, TINY, line, inv);
+
+	// TX power and width, or the DMR talk group's name
+	if (dmr && live && !inv && V->dmr.target_name[0])
+		snprintf(line, sizeof line, "%s", V->dmr.target_name);
+	else if (c->rx_only)
+		snprintf(line, sizeof line, "RX ONLY");
+	else
+		snprintf(line, sizeof line, "%s %s",
+			 board_power_name(live || c->power == CODEPLUG_POWER_DEFAULT ? V->power : c->power, c->tx_hz),
+			 c->bw == RADIO_BW_25K ? "25K" : "12.5K");
+	pane_text(x0, w, 62, TINY, line, false);
+}
+
 static void draw_main(void)
 {
-	char t[48], f[16], line[64];
-	const channel_t *c = &V->ch;
+	char t[48], line[64];
 	const bool tx = V->state == RS_TX;
-	const bool rx = V->state == RS_RX || (is_dmr() && V->dmr.state == RDMR_RX);
-
-	// line 0: where we are, the mode, RX / TX
-	if (V->vfo)
-		snprintf(t, sizeof t, "VFO %c", 'A' + qsel);
-	else
-		snprintf(t, sizeof t, "CH%03u", (unsigned)(V->zone_pos + 1u));
-	int x = text(TINY, 1, 1, t, true) + 3;
-	x = text(TINY, x, 1, mode_name(c->mode), false) + 3;
-	if (is_dmr()) {
-		snprintf(t, sizeof t, "TS%u CC%u", (unsigned)V->dmr.ts, (unsigned)V->dmr.cc);
-		text(TINY, x, 1, t, false);
-	} else if (!V->vfo) {
-		char z[12];
-		gfx_text_fit(TINY, V->zone_name, 60, z, sizeof z);
-		text(TINY, x, 1, z, false);
-	}
-	if (tx || rx)
-		right(TINY, 1, tx ? " TX " : " RX ", true);
-	else if (quad)
-		right(TINY, 1, " QUAD ", true);
-	else if (V->scan)
-		right(TINY, 1, " SCAN ", true);
+	const int half = W / 2;
 
 	if (quad) {
+		right(TINY, 1, " QUAD ", true);
 		draw_quad();
 	} else {
-		// big line: what is typed, else the name, else the frequency
-		fmt_freq(f, sizeof f, c->rx_hz);
-		const char *big = c->name[0] != 0 && !V->vfo ? c->name : f;
-		if (entry != E_NONE) {
-			static const char *const PRE[] = { "", "CH ", "", "TG " };
-			snprintf(t, sizeof t, "%s%s_", entry == E_TG && entry_private ? "PC " : PRE[entry], entry_buf);
-			big = t;
-		}
-		centered(width(HUGE, big) <= W - 4 ? HUGE : BIG, 0, W, 10, big, false);
-
-		// frequency and shift
-		if (big != f) {
-			snprintf(line, sizeof line, "%s", f);
-		} else {
-			line[0] = 0;
-		}
-		if (c->tx_hz != c->rx_hz && c->tx_hz != 0) {
-			uint32_t d = c->tx_hz > c->rx_hz ? c->tx_hz - c->rx_hz : c->rx_hz - c->tx_hz;
-			size_t l = strlen(line);
-			snprintf(line + l, sizeof line - l, "%s%c%lu.%03lu", l ? " " : "", c->tx_hz > c->rx_hz ? '+' : '-',
-				 (unsigned long)(d / 1000000u), (unsigned long)(d % 1000000u / 1000u));
-		} else if (line[0] == 0) {
-			snprintf(line, sizeof line, "SIMPLEX");
-		}
-		text(SMALL, 2, 35, line, false);
-
-		// TX power, bandwidth / the talk group
-		if (is_dmr()) {
-			char name[20];
-			if (V->dmr.target_name[0])
-				gfx_text_fit(SMALL, V->dmr.target_name, W - 60, name, sizeof name);
-			else
-				name[0] = 0;
-			snprintf(line, sizeof line, "%s %lu %s", V->dmr.target_private ? "PC" : "TG", (unsigned long)V->dmr.target_id,
-				 name);
-			if (V->dmr.hear_all)
-				text(TINY, W - 11, 50, "*", true);
-		} else if (c->rx_only) {
-			snprintf(line, sizeof line, "RX ONLY %s", c->bw == RADIO_BW_25K ? "25K" : "12.5K");
-		} else {
-			snprintf(line, sizeof line, "TX %s %s", board_power_name(V->power, c->tx_hz), c->bw == RADIO_BW_25K ? "25K" : "12.5K");
-		}
-		text(SMALL, 2, 48, line, false);
-
-		// DMR: who talks now, or who talked last
-		if (is_dmr()) {
-			const radio_dmr_call_t *k = NULL;
-			const char *pre = "";
-			if (V->dmr.state == RDMR_RX || V->dmr.state == RDMR_RX_OTHER) {
-				k = &V->dmr.call;
-				pre = "<";
-			} else if (V->dmr.last_ms != 0) {
-				k = &V->dmr.last;
-				pre = "L";
-			}
-			if (k != NULL) {
-				const char *nm = V->dmr.alias[0] && k == &V->dmr.call ? V->dmr.alias : k->src_name;
-				snprintf(line, sizeof line, "%s %lu %s", pre, (unsigned long)k->src, nm);
-				char fit[30];
-				gfx_text_fit(SMALL, line, W - 4, fit, sizeof fit);
-				text(SMALL, 2, 61, fit, k == &V->dmr.call);
-			}
-		} else {
-			char rt[10], tt[10];
-			fmt_tone(rt, sizeof rt, &c->rx_tone);
-			fmt_tone(tt, sizeof tt, &c->tx_tone);
-			snprintf(line, sizeof line, "RX %s  TX %s", rt, tt);
-			if (c->rx_tone.type != TONE_NONE || c->tx_tone.type != TONE_NONE)
-				text(SMALL, 2, 61, line, false);
-		}
+		draw_pane(0, 0, half);
+		draw_pane(1, half, W - half);
+		if (psel == 0)	// the line between the panes, where no frame is
+			fill(half, 0, 1, 72, true);
+		else
+			fill(half - 1, 0, 1, 72, true);
 	}
 
 	fill(0, 74, W, 2, true);
@@ -431,9 +694,12 @@ static void draw_main(void)
 			snprintf(line, sizeof line, "%d dBm", rssi);
 	}
 	text(SMALL, 1, 92, line, false);
-	snprintf(t, sizeof t, "%u.%02uV", (unsigned)(V->battery_mv / 1000u), (unsigned)(V->battery_mv % 1000u / 10u));
+	if (settings_read_field(ST_OFF(mallu_flags), 1u) & SETTINGS_MALLU_BATT_PCT)
+		snprintf(t, sizeof t, "%u%%", (unsigned)V->battery_pct);
+	else
+		snprintf(t, sizeof t, "%u.%02uV", (unsigned)(V->battery_mv / 1000u), (unsigned)(V->battery_mv % 1000u / 10u));
 	right(SMALL, 92, t, false);
-	x = W - width(SMALL, t) - 5;
+	int x = W - width(SMALL, t) - 5;
 	if (locked) {
 		x -= 7;
 		frame(x, 96, 7, 5);
@@ -463,7 +729,7 @@ static void draw_main(void)
 		bottom = "QUAD SCAN  ANY KEY = STOP";
 	else if (visit_pos >= 0)
 		bottom = visit_pending ? "GOING TO GW/PKT CHANNEL" : "ON GW/PKT CHANNEL";
-	else if (V->scan)
+	else if (V->scan && V->scan != 3u)
 		bottom = "SCAN   * = STOP";
 	if (bottom != NULL) {
 		text(TINY, 1, 108, bottom, fn && !note[0]);
@@ -473,6 +739,8 @@ static void draw_main(void)
 		else
 			snprintf(line, sizeof line, "SQ OPEN");
 		size_t l = strlen(line);
+		if (dw)
+			l += (size_t)snprintf(line + l, sizeof line - l, "  DW");
 		if (is_dmr()) {
 			snprintf(line + l, sizeof line - l, "  ID %lu%s", (unsigned long)V->dmr.own_id, V->dmr.privacy ? "  ENC" : "");
 		} else if (V->temporary) {
@@ -974,8 +1242,6 @@ static void talk_to_contact(uint16_t index)
 }
 
 // --- the K5's extras: VFO A-D and quad scan, the frequency search, the pager, GW and PKT channels ---
-
-#define ST_OFF(f)	offsetof(settings_t, f)
 
 static void st_put(size_t off, const void *v, size_t n)
 {
@@ -2081,6 +2347,126 @@ static void key_net(const input_event_t *ev)
 }
 #endif
 
+// --- the K5's functions on the main screen ---
+
+#define F_TWICE_MS	600u	// # twice within this: the key lock
+
+static uint32_t fn_at;		// when F (#) was pressed
+
+static const uint16_t BURST_MS[] = { 500, 1000, 2000, 3000 };
+static const char *const N_BURST[] = { "0.5 S", "1 S", "2 S", "3 S" };
+// The VFO's repeater shift in kHz, 0 = by band (600 kHz on 2 m, 7.6 MHz on 70 cm)
+static const uint16_t OFFSET_KHZ[] = { 0, 600, 1600, 5000, 7600, 9400, 10000 };
+static const char *const N_OFFSET[] = { "BY BAND", "0.6 MHZ", "1.6 MHZ", "5 MHZ", "7.6 MHZ", "9.4 MHZ", "10 MHZ" };
+#define OFFSETS		((uint8_t)(sizeof OFFSET_KHZ / sizeof OFFSET_KHZ[0]))
+
+static uint8_t st_byte(size_t off, uint8_t n) { uint8_t v = (uint8_t)settings_read_field(off, 1u); return v < n ? v : 0u; }
+
+static uint32_t offset_hz(uint32_t rx_hz)
+{
+	const uint16_t k = OFFSET_KHZ[st_byte(ST_OFF(mallu_offset), OFFSETS)];
+	return k != 0 ? (uint32_t)k * 1000u : rx_hz < 300000000u ? 600000u : 7600000u;
+}
+
+// The VFO's shift: 0 none, 1 up, 2 down
+static uint8_t shift_dir(void)
+{
+	const channel_t *c = &V->ch;
+	return c->tx_hz == 0 || c->tx_hz == c->rx_hz ? 0u : c->tx_hz > c->rx_hz ? 1u : 2u;
+}
+
+static void shift_set(uint8_t dir)
+{
+	if (!V->vfo) {
+		set_note("SHIFT: IN VFO ONLY (F 3)");
+		return;
+	}
+	const uint32_t rx = V->ch.rx_hz, off = offset_hz(rx);
+	radio_req_vfo_tx(dir == 1u ? rx + off : dir == 2u && rx > off ? rx - off : 0u);
+	set_note(dir == 1u ? "SHIFT +" : dir == 2u ? "SHIFT -" : "SIMPLEX");
+}
+
+static void reverse(void)
+{
+	if (!V->split_ok) {
+		set_note("NO SHIFT - NOTHING TO REVERSE");
+		return;
+	}
+	const bool on = V->split != RADIO_SPLIT_REVERSE;
+	radio_req_split(on ? RADIO_SPLIT_REVERSE : RADIO_SPLIT_OFF);
+	set_note(on ? "REVERSE ON" : "REVERSE OFF");
+}
+
+// The K5's band key: the VFO to the next band, at the A-D frequency that is there, else the band's default
+static void next_band(void)
+{
+	if (!V->vfo) {
+		set_note("BAND: IN VFO ONLY (F 3)");
+		return;
+	}
+	const bool two_m = V->ch.rx_hz < 300000000u;
+	uint32_t hz = two_m ? QV_DEFAULT[2] : QV_DEFAULT[0];
+	for (uint8_t i = 0; i < 4; i++) {
+		if ((qv[i] < 300000000u) != two_m) {
+			hz = qv[i];
+			break;
+		}
+	}
+	radio_req_vfo_set(hz);
+	set_note(two_m ? "BAND 70 CM" : "BAND 2 M");
+}
+
+static void burst(void)
+{
+	if (is_dmr()) {
+		set_note("1750 HZ: FM ONLY");
+		return;
+	}
+#if CONFIG_FM_TX_TONES
+	radio_req_tone_burst(true, BURST_MS[st_byte(ST_OFF(mallu_burst), 4u)]);
+	set_note("1750 HZ");
+#endif
+}
+
+static radio_settings_t rs;	// the radio core's settings, read again for each change (static: off the stack)
+static zone_op_t zop;		// a zone change for the storage job (static: off the stack)
+
+static void vox_toggle(void)
+{
+#if CONFIG_VOX
+	radio_get_settings(&rs);
+	const bool on = rs.vox == RADIO_VOX_OFF;
+	set_note(!ui_svc_vox(on) ? "NO VOX ON THIS RADIO" : on ? "VOX ON" : "VOX OFF");
+#else
+	set_note("NO VOX IN THIS BUILD");
+#endif
+}
+
+// The K5's channel save (its side key): the VFO becomes a new channel at the end of the zone, a channel keeps its
+// temporary changes
+static void save_channel(void)
+{
+	if (!V->vfo) {
+		set_note(V->temporary ? (ui_svc_save_channel() ? "CHANNEL SAVED" : "CAN'T SAVE NOW") : "NOTHING TO SAVE");
+		return;
+	}
+	const uint16_t num = codeplug_free_channel();
+	if (num == 0 || !codeplug_zone(V->zone_index, &pz) || pz.count >= CODEPLUG_ZONE_MAX) {
+		set_note("NO ROOM FOR A CHANNEL");
+		return;
+	}
+	memset(&zop, 0, sizeof zop);
+	zop.kind = ZONE_OP_ADD_NEW;
+	zop.zone = V->zone_index;
+	zop.pos = pz.count;
+	zop.channel = num;
+	zop.ch = V->ch;
+	fmt_freq(zop.ch.name, sizeof zop.ch.name, V->ch.rx_hz);
+	char t[32];
+	snprintf(t, sizeof t, ui_svc_zone_edit(&zop) ? "SAVED AS CH%03u" : "CAN'T SAVE NOW", (unsigned)(pz.count + 1u));
+	set_note(t);
+}
+
 // --- settings: the K5's three columns, Groups | Setting | Config ---
 
 typedef enum {
@@ -2093,6 +2479,9 @@ typedef enum {
 	I_BEEP, I_BEEPVOL,
 	I_SAVER, I_AUTOOFF,
 	I_VERSION, I_BATTERY,
+	I_OFFSET, I_DIR, I_REVERSE, I_BURST, I_CHSAVE, I_CHDEL,
+	I_TXLOCK, I_BCL, I_ROGER, I_DW, I_VOX, I_VOXLVL, I_SMSBEEP, I_BATSHOW, I_BOOT,
+	I_KEYLOCK, I_RXINFO, I_DATARX, I_RESET,
 	I_COUNT
 } item_t;
 
@@ -2106,6 +2495,9 @@ static const char *const ITEM_NAMES[I_COUNT] = {
 	"Key beep", "Beep vol",
 	"Saver", "Auto off",
 	"Version", "Battery",
+	"Offset", "Shift", "Reverse", "1750 Hz", "Save", "Delete",
+	"TX lock", "Busy lock", "Roger", "Dual watch", "VOX", "VOX level", "SMS beep", "Battery", "Boot text",
+	"Key lock", "RX signal", "Data RX", "Reset all",
 };
 
 typedef struct {
@@ -2114,20 +2506,23 @@ typedef struct {
 	uint8_t items[9];
 } group_t;
 
+// The K5's groups, in its order, with the DMR, APRS and pager ones of this radio
+
 static const group_t GROUPS[] = {
-	{ "Radio", 9, { I_MODE, I_POWER, I_SQL, I_BW, I_STEP, I_TOT, I_MIC, I_RXTONE, I_TXTONE } },
+	{ "Repeater", 6, { I_OFFSET, I_DIR, I_REVERSE, I_RXTONE, I_TXTONE, I_BURST } },
+	{ "Channel", 2, { I_CHSAVE, I_CHDEL } },
+	{ "Radio", 9, { I_MODE, I_POWER, I_BW, I_STEP, I_TXLOCK, I_BCL, I_ROGER, I_DW, I_TOT } },
+	{ "Audio", 6, { I_SQL, I_MIC, I_VOX, I_VOXLVL, I_BEEP, I_BEEPVOL } },
 	{ "DMR", 8, { I_CC, I_TS, I_HEARALL, I_MYID, I_PROFILE, I_MSGFMT, I_PERMIT, I_REPLY } },
+	{ "Display", 4, { I_BRIGHT, I_LIGHT, I_BATSHOW, I_BOOT } },
 #if CONFIG_APRS
-	{ "SMS", 8, { I_K5RX, I_K5MODE, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA, I_FSKINV, I_FSKORDER } },
+	{ "SMS", 9, { I_K5RX, I_K5MODE, I_K5SPEED, I_K5DIGI, I_K5OTHERS, I_VIA, I_FSKINV, I_FSKORDER, I_SMSBEEP } },
 	{ "APRS", 4, { I_BEACON, I_APRSRX, I_SSID, I_SENDNOW } },
 #endif
 #if CONFIG_APRS_RX
 	{ "Pager", 3, { I_PAGER, I_RIC1, I_RIC2 } },
 #endif
-	{ "Display", 2, { I_BRIGHT, I_LIGHT } },
-	{ "Sound", 2, { I_BEEP, I_BEEPVOL } },
-	{ "Power", 2, { I_SAVER, I_AUTOOFF } },
-	{ "About", 2, { I_VERSION, I_BATTERY } },
+	{ "System", 8, { I_KEYLOCK, I_SAVER, I_AUTOOFF, I_RXINFO, I_DATARX, I_RESET, I_VERSION, I_BATTERY } },
 };
 #define GROUP_COUNT	(sizeof GROUPS / sizeof GROUPS[0])
 
@@ -2146,6 +2541,10 @@ static const char *const N_AUTOOFF[] = { "OFF", "30 MIN", "1 H", "2 H" };
 static const int16_t V_MSGFMT[] = { 255, 2, 1, 0 };
 static const char *const N_MSGFMT[] = { "AUTO", "IP", "SHORT", "TMS" };
 static const char *const N_SPEED[] = { "NORMAL", "FAST", "SLOW" };
+static const int16_t V_KEYLOCK[] = { 0, 10, 30, 60, 120, 300 };
+static const char *const N_KEYLOCK[] = { "OFF", "10 S", "30 S", "1 MIN", "2 MIN", "5 MIN" };
+static const char *const N_BCL[] = { "OFF", "CARRIER", "TONE" };
+static bool confirm_del, confirm_reset;	// Channel > Delete, System > Reset all: MENU twice
 // CTCSS tones, Hz x 10
 static const uint16_t CTCSS[] = { 670, 693, 719, 744, 770, 797, 825, 854, 885, 915, 948, 974, 1000, 1035, 1072, 1109,
 	1148, 1188, 1230, 1273, 1318, 1365, 1413, 1462, 1500, 1567, 1598, 1622, 1655, 1679, 1713, 1738, 1773, 1799, 1835,
@@ -2253,8 +2652,52 @@ static void item_value(uint8_t it, char *out, size_t n)
 	case I_AUTOOFF: snprintf(out, n, "%s", N_AUTOOFF[list_index(V_AUTOOFF, 4, ui_svc_setting_get(UI_SET_AUTO_OFF_MIN))]); break;
 	case I_VERSION: snprintf(out, n, "%s", RFOUNDRY_RELEASE[0] ? RFOUNDRY_RELEASE : "MALLU"); break;
 	case I_BATTERY: snprintf(out, n, "%u%%", (unsigned)V->battery_pct); break;
+	case I_OFFSET: snprintf(out, n, "%s", N_OFFSET[st_byte(ST_OFF(mallu_offset), OFFSETS)]); break;
+	case I_DIR: snprintf(out, n, "%s", !V->vfo ? "CHANNEL" : shift_dir() == 1u ? "+" : shift_dir() == 2u ? "-" : "OFF"); break;
+	case I_REVERSE: snprintf(out, n, "%s", on_off(V->split == RADIO_SPLIT_REVERSE)); break;
+	case I_BURST: snprintf(out, n, "%s", N_BURST[st_byte(ST_OFF(mallu_burst), 4u)]); break;
+	case I_CHSAVE: snprintf(out, n, "%s", V->vfo ? "MENU = NEW" : "MENU"); break;
+	case I_CHDEL: snprintf(out, n, "%s", V->vfo ? "IN VFO" : confirm_del ? "SURE? MENU" : "MENU"); break;
+	case I_RESET: snprintf(out, n, "%s", confirm_reset ? "SURE? MENU" : "MENU"); break;
+	case I_TXLOCK: radio_get_settings(&rs); snprintf(out, n, "%s", on_off(rs.tx_inhibit)); break;
+	case I_BCL: radio_get_settings(&rs); snprintf(out, n, "%s", N_BCL[rs.bcl % 3u]); break;
+	case I_ROGER: radio_get_settings(&rs); snprintf(out, n, "%s", on_off(rs.roger_beep)); break;
+	case I_DW: snprintf(out, n, "%s", on_off(dw)); break;
+	case I_VOX: radio_get_settings(&rs); snprintf(out, n, "%s", on_off(rs.vox != RADIO_VOX_OFF)); break;
+	case I_VOXLVL: radio_get_settings(&rs); snprintf(out, n, "%u", (unsigned)rs.vox_level); break;
+	case I_SMSBEEP: snprintf(out, n, "%s", on_off(ui_svc_setting_get(UI_SET_MESSAGE_TONE) != 0)); break;
+	case I_BATSHOW:
+		snprintf(out, n, "%s", (settings_read_field(ST_OFF(mallu_flags), 1u) & SETTINGS_MALLU_BATT_PCT) ? "PERCENT" : "VOLT");
+		break;
+	case I_BOOT:
+		snprintf(out, n, "%s", on_off(!(settings_read_field(ST_OFF(mallu_flags), 1u) & SETTINGS_MALLU_NO_BOOT)));
+		break;
+	case I_KEYLOCK: snprintf(out, n, "%s", N_KEYLOCK[list_index(V_KEYLOCK, 6, ui_svc_setting_get(UI_SET_AUTO_LOCK_S))]); break;
+	case I_RXINFO: snprintf(out, n, "%d N%u", V->rssi_dbm, (unsigned)V->noise); break;
+	case I_DATARX: {
+#if CONFIG_APRS
+		k5sms_view_t k;
+		k5sms_get_view(&k);
+		snprintf(out, n, "P%lu B%lu M%lu", (unsigned long)k.rx_packets, (unsigned long)k.rx_bad, (unsigned long)k.rx_msgs);
+#else
+		snprintf(out, n, "-");
+#endif
+		break;
+	}
 	default: break;
 	}
+}
+
+static void flag_toggle(uint8_t bit)
+{
+	uint8_t f = (uint8_t)(settings_read_field(ST_OFF(mallu_flags), 1u) ^ bit);
+	st_put(ST_OFF(mallu_flags), &f, 1);
+}
+
+static void byte_step(size_t off, uint8_t count, int dir)
+{
+	uint8_t v = (uint8_t)((st_byte(off, count) + count + (dir > 0 ? 1u : count - 1u)) % count);
+	st_put(off, &v, 1);
 }
 
 static int tone_index(const subtone_t *t)
@@ -2338,6 +2781,24 @@ static void item_change(uint8_t it, int dir)
 	case I_BEEPVOL: set(UI_SET_TONE_VOLUME, clamp(ui_svc_setting_get(UI_SET_TONE_VOLUME) + dir, 0, 10)); break;
 	case I_SAVER: set(UI_SET_BATTERY_SAVER, !ui_svc_setting_get(UI_SET_BATTERY_SAVER)); break;
 	case I_AUTOOFF: set(UI_SET_AUTO_OFF_MIN, list_step(V_AUTOOFF, 4, ui_svc_setting_get(UI_SET_AUTO_OFF_MIN), dir)); break;
+	case I_OFFSET: byte_step(ST_OFF(mallu_offset), OFFSETS, dir); break;
+	case I_DIR: shift_set((uint8_t)((shift_dir() + (dir > 0 ? 1u : 2u)) % 3u)); break;
+	case I_REVERSE: reverse(); break;
+	case I_BURST: byte_step(ST_OFF(mallu_burst), 4u, dir); break;
+	case I_TXLOCK: radio_get_settings(&rs); rs.tx_inhibit = !rs.tx_inhibit; radio_set_settings(&rs); break;
+	case I_BCL: radio_get_settings(&rs); rs.bcl = (uint8_t)((rs.bcl + (dir > 0 ? 1u : 2u)) % 3u); radio_set_settings(&rs); break;
+	case I_ROGER: radio_get_settings(&rs); rs.roger_beep = !rs.roger_beep; radio_set_settings(&rs); break;
+	case I_DW: dw_set(!dw); break;
+	case I_VOX: vox_toggle(); break;
+	case I_VOXLVL:
+		radio_get_settings(&rs);
+		rs.vox_level = (uint8_t)clamp(rs.vox_level + dir, 1, 10);
+		radio_set_settings(&rs);
+		break;
+	case I_SMSBEEP: set(UI_SET_MESSAGE_TONE, !ui_svc_setting_get(UI_SET_MESSAGE_TONE)); break;
+	case I_BATSHOW: flag_toggle(SETTINGS_MALLU_BATT_PCT); break;
+	case I_BOOT: flag_toggle(SETTINGS_MALLU_NO_BOOT); break;
+	case I_KEYLOCK: set(UI_SET_AUTO_LOCK_S, list_step(V_KEYLOCK, 6, ui_svc_setting_get(UI_SET_AUTO_LOCK_S), dir)); break;
 	default:
 #if CONFIG_APRS
 		aprs_changed = false;
@@ -2366,12 +2827,38 @@ static void item_act(uint8_t it)
 #if CONFIG_APRS
 	case I_SENDNOW: set_note(ui_svc_aprs_send_now() ? "BEACON SENT" : "APRS OFF"); break;
 #endif
+	case I_CHSAVE: save_channel(); break;
+	case I_CHDEL:
+		if (V->vfo)
+			break;
+		if (!confirm_del) {
+			confirm_del = true;
+			return;
+		}
+		confirm_del = false;
+		memset(&zop, 0, sizeof zop);
+		zop.kind = ZONE_OP_REMOVE;
+		zop.zone = V->zone_index;
+		zop.pos = V->zone_pos;
+		set_note(ui_svc_zone_edit(&zop) ? "CHANNEL DELETED" : "CAN'T DELETE NOW");
+		break;
+	case I_RESET:
+		if (!confirm_reset) {
+			confirm_reset = true;
+			return;
+		}
+		confirm_reset = false;
+		set_note(ui_svc_factory_reset() ? "RESETTING" : "CAN'T RESET NOW");
+		break;
 	default: break;
 	}
 }
 
 // read-only rows: no column 2
-static bool item_fixed(uint8_t it) { return it == I_MYID || it == I_VERSION || it == I_BATTERY; }
+static bool item_fixed(uint8_t it)
+{
+	return it == I_MYID || it == I_VERSION || it == I_BATTERY || it == I_RXINFO || it == I_DATARX;
+}
 
 static void cell(int x, int w, int row, const char *s, bool sel)
 {
@@ -2385,7 +2872,7 @@ static void cell(int x, int w, int row, const char *s, bool sel)
 
 static void draw_menu(void)
 {
-	const int c0 = 0, w0 = 40, c1 = 42, w1 = 56, c2 = 100, w2 = W - 100;
+	const int c0 = 0, w0 = 44, c1 = 46, w1 = 56, c2 = 104, w2 = W - 104;
 	const int rows = (H - 26 - 2) / 11;
 	char v[24];
 	const group_t *g = &GROUPS[m_group];
@@ -2493,19 +2980,31 @@ static void entry_done(void)
 	entry = E_NONE;
 }
 
-static void function_key(int d)
+// F then a digit, or the digit held: what is printed on the K5's key
+static void function_key(int d, bool held)
 {
 	switch (d) {
-	case 0: set_mode(is_dmr() ? RADIO_MODE_FM : RADIO_MODE_DMR); break;
-	case 1: radio_req_power(1); break;
-	case 2: radio_req_bandwidth(V->ch.bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K); break;
-	case 3: vfo_pick(V->vfo ? (uint8_t)(qsel + 1u) : qsel); break;	// VFO, then A > B > C > D
-	case 4: radio_req_squelch(1); break;
-	case 5: ui_svc_scan(V->scan == 0); break;
-	case 6: if (is_dmr()) ui_svc_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1); break;
-	case 7: if (is_dmr()) ui_svc_hear_all(!V->dmr.hear_all_latch); break;
-	case 8: if (is_dmr()) entry_start(E_TG); break;
-	case 9: if (is_dmr()) call_back(); break;
+	case 0: set_mode(is_dmr() ? RADIO_MODE_FM : RADIO_MODE_DMR); break;	// the K5's FM radio: no receiver for it here
+	case 1: next_band(); break;
+	case 2: pane_switch(); break;
+	case 3: vfo_mr(); break;
+	case 4: fc_open(); break;
+	case 5:
+#if CONFIG_APRS
+		net_open();
+#else
+		set_note("NOT IN THIS BUILD");
+#endif
+		break;
+	case 6: radio_req_power(1); break;
+	case 7: vox_toggle(); break;
+	case 8:
+		if (held)
+			shift_set((uint8_t)((shift_dir() + 1u) % 3u));
+		else
+			reverse();
+		break;
+	case 9: write_start(NULL); break;
 	default: break;
 	}
 }
@@ -2516,30 +3015,60 @@ static void key_main(const input_event_t *ev)
 	const bool lng = ev->gesture == GESTURE_LONG;
 	const int d = digit_of(a);
 
-	if (a == ACT_LOCK || (a == ACT_CONTEXT && lng)) {
+	// # (F): held = the contacts, twice = the key lock, once = the next key is a function
+	if (a == ACT_LOCK || (a == ACT_CONTEXT && !lng && fn && now - fn_at < F_TWICE_MS)) {
 		locked = !locked;
 		fn = false;
 		set_note(locked ? "KEYS LOCKED" : "KEYS UNLOCKED");
 		return;
 	}
 	if (locked) {
-		set_note("LOCKED: HOLD #");
+		if (a == ACT_CONTEXT && !lng) {
+			fn = true;	// the first of the two
+			fn_at = now;
+		}
+		set_note("LOCKED - PRESS # TWICE");
 		return;
 	}
 	if (quad) {	// any key ends the quad scan; it stays on the VFO heard last (the arrow)
 		quad_stop();
 		return;
 	}
+	if (a == ACT_CONTEXT && entry == E_TG && !lng) {
+		entry_private = !entry_private;
+		return;
+	}
+	if (a == ACT_CONTEXT) {
+		entry = E_NONE;
+		if (lng) {
+			fn = false;
+			open_list(S_CONTACTS);
+		} else {
+			fn = !fn;
+			fn_at = now;
+		}
+		return;
+	}
+	dw_pause();
 	if (a == ACT_QUICK && lng) {
+		fn = false;
 		quad_start();
 		return;
 	}
 	if (fn) {
 		fn = false;
 		if (d >= 0)
-			function_key(d);
-		else if (a == ACT_QUICK)
-			ui_svc_talk_to(0, false, UI_TALK_DEFAULT);
+			function_key(d, false);
+		else if (a == ACT_QUICK && is_dmr())
+			call_back();
+		else if (a == ACT_BACK)
+			;	// EXIT after F only cancels F, as on the K5
+		else
+			key_main(ev);
+		return;
+	}
+	if (d >= 0 && lng && entry == E_NONE) {
+		function_key(d, true);
 		return;
 	}
 	if (entry != E_NONE) {
@@ -2562,8 +3091,6 @@ static void key_main(const input_event_t *ev)
 				entry_buf[l - 1] = 0;
 			else
 				entry = E_NONE;
-		} else if (a == ACT_CONTEXT && entry == E_TG) {
-			entry_private = !entry_private;
 		}
 		return;
 	}
@@ -2594,6 +3121,11 @@ static void key_main(const input_event_t *ev)
 				radio_req_channel_step(ev->value > 0 ? 1 : -1);
 		}
 		break;
+	case ACT_NAV_LEFT:
+	case ACT_NAV_RIGHT:
+		if ((a == ACT_NAV_RIGHT) != (psel == 1u))
+			pane_switch();
+		break;
 	case ACT_SELECT:
 		if (lng) {
 			m_col = m_group = m_item = 0;	// opens on the first group, as the launcher does
@@ -2609,7 +3141,6 @@ static void key_main(const input_event_t *ev)
 		radio_req_reply_cancel();
 #endif
 		break;
-	case ACT_CONTEXT: fn = true; break;			// F
 	case ACT_QUICK:
 	case ACT_SCAN: ui_svc_scan(V->scan == 0); break;
 	case ACT_USER_1:
@@ -2626,13 +3157,18 @@ static void key_main(const input_event_t *ev)
 		else
 			open_list(S_CHANNELS);
 		break;
-	case ACT_AB:
+	case ACT_AB:		// SK2: the K5's 1750 Hz key in FM, the timeslot in DMR
 		if (is_dmr())
 			ui_svc_dmr_timeslot(V->dmr.ts == 1 ? 2 : 1);
 		else
-			radio_req_bandwidth(V->ch.bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K);
+			burst();
 		break;
-	case ACT_USER_2: if (is_dmr()) ui_svc_hear_all(!V->dmr.hear_all_latch); break;
+	case ACT_USER_2:	// SK2 held: the K5's channel save in FM, hear all in DMR
+		if (is_dmr())
+			ui_svc_hear_all(!V->dmr.hear_all_latch);
+		else
+			save_channel();
+		break;
 	case ACT_USER_3:
 	case ACT_POWER: radio_req_power(1); break;
 	case ACT_ZONE_UP:
@@ -2690,13 +3226,17 @@ static void key_menu(const input_event_t *ev)
 			break;
 		}
 #endif
-		if (dir)
+		if (dir) {
+			confirm_del = confirm_reset = false;
 			item_change(g->items[m_item], -dir);
-		else if (a == ACT_SELECT) {
+		} else if (a == ACT_SELECT) {
 			item_act(g->items[m_item]);
+			if (!confirm_del && !confirm_reset)	// a second MENU confirms
+				m_col = 1;
+		} else if (a == ACT_BACK || a == ACT_NAV_LEFT) {
+			confirm_del = confirm_reset = false;
 			m_col = 1;
-		} else if (a == ACT_BACK || a == ACT_NAV_LEFT)
-			m_col = 1;
+		}
 		break;
 	}
 }
@@ -2968,6 +3508,17 @@ bool ui_app_tick(const radio_view_t *v, uint32_t now_ms)
 	if (fn || entry != E_NONE || scr == S_WRITE || scr == S_PKT || scr == S_NET)
 		dirty = true;	// the cursor blinks
 	vfo_follow();
+	pane_tick();
+	if (fn && now - fn_at >= 5000u) {	// F waits 5 s for its key, as on the K5
+		fn = false;
+		dirty = true;
+	}
+	// the automatic key lock (Settings > System > Key lock): on the main screen, the keys left alone that long
+	int32_t lock_s = ui_svc_setting_get(UI_SET_AUTO_LOCK_S);
+	if (lock_s > 0 && !locked && scr == S_MAIN && v->state == RS_IDLE && input_idle_ms() >= (uint32_t)lock_s * 1000u) {
+		locked = true;
+		dirty = true;
+	}
 	quad_tick();
 	fc_tick();
 	visit_tick();
@@ -3038,6 +3589,7 @@ void ui_app_init(void)
 	for (uint8_t id = 0; id < UI_SET_COUNT; id++)
 		ui_svc_apply(id, ui_svc_setting_get(id));
 	qv_load();
+	pane_init();
 	quad = false;
 	visit_pos = -1;
 #if CONFIG_PACKET
@@ -3103,6 +3655,8 @@ void ui_draw_splash(const char *board_name, const char *version, const char *lin
 	gfx_clear(GLASS);
 	frame(0, 0, W, H);
 	frame(2, 2, W - 4, H - 4);
+	if (settings_read_field(ST_OFF(mallu_flags), 1u) & SETTINGS_MALLU_NO_BOOT)
+		line1 = line2 = NULL;	// Settings > Display > Boot text off
 	const char *big = line1 != NULL && line1[0] ? line1 : "MALLU";
 	centered(width(HUGE, big) <= W - 8 ? HUGE : BIG, 0, W, 26, big, false);
 	snprintf(t, sizeof t, "MALLU %s", version);

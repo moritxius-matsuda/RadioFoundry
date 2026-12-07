@@ -268,10 +268,13 @@ typedef struct {
 	uint32_t pager_ric[2];		// POCSAG RICs (core/aprs/pager.h), 0 = unused
 	uint8_t mallu_flags;		// SETTINGS_MALLU_* bits
 	uint8_t mallu_vfo_sel;		// the VFO in use, 0-3
-	uint8_t mallu_res[2];		// 0
+	uint8_t mallu_burst;		// the 1750 Hz burst's length, an index into the front end's list (0 = 0.5 s)
+	uint8_t mallu_offset;		// the VFO's repeater shift, an index into the front end's list (0 = by band)
 } settings_t;
 
 #define SETTINGS_MALLU_PAGER	0x01u	// POCSAG receive on
+#define SETTINGS_MALLU_BATT_PCT	0x02u	// the main screen shows the battery in percent, not volts
+#define SETTINGS_MALLU_NO_BOOT	0x04u	// no boot screen text: the splash shows only the name and version
 
 // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
 // needs are written, each with its own length, so settings_t grows by appending fields; the record's page field

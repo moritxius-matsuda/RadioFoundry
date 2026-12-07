@@ -39,6 +39,16 @@ uint32_t settings_read_field(size_t offset, size_t size)
 }
 settings_t *settings_begin(void) { return &sim_settings; }
 void settings_end(uint32_t now_ms) { (void)now_ms; }
+// The radio core's settings and the 1750 Hz burst, which the simulated radio leaves out
+static radio_settings_t sim_rs = { .vox_level = 5 };
+void radio_get_settings(radio_settings_t *s) { *s = sim_rs; }
+void radio_set_settings(const radio_settings_t *s) { sim_rs = *s; }
+void radio_req_tone_burst(bool on, uint32_t max_ms) { (void)on; (void)max_ms; }
+#if CONFIG_APRS
+// The K5 SMS engine's counters (Settings > System > Data RX)
+#include "aprs/k5sms.h"
+void k5sms_get_view(k5sms_view_t *v) { memset(v, 0, sizeof *v); v->rx_packets = 3; v->rx_msgs = 2; v->rx_bad = 1; }
+#endif
 
 #if CONFIG_PACKET
 // Packet radio without the APRS engine: a connect is answered at once, with a node's greeting
@@ -97,13 +107,13 @@ static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "03-main-dmr", "up up", "home" },
 	{ "04-main-dmr-call", "up up rx:2621234,262,g,DL1ABC_Moritz", "home" },
 	{ "05-main-f", "ctx", "home" },
-	{ "06-main-tg-entry", "up up ctx 8 2 6 2 3", "home" },
+	{ "06-main-tg-entry", "up up user4 2 6 2 3", "home" },
 	{ "07-launcher", "ok", "launcher" },
 	{ "08-launcher-3", "ok down down", "launcher" },
 	{ "09-settings", "long:ok", "settings" },
-	{ "10-settings-radio", "long:ok ok", "settings" },
-	{ "11-settings-dmr", "up up long:ok down ok", "settings" },
-	{ "12-settings-value", "long:ok down ok down ok", "settings" },
+	{ "10-settings-repeater", "long:ok ok", "settings" },
+	{ "11-settings-dmr", "up up long:ok down down down down ok", "settings" },
+	{ "12-settings-value", "long:ok down down ok down ok", "settings" },
 	{ "13-sms", "ok ok", "sms" },
 	{ "14-popup", "msg:2621234,Hello_from_the_K5_world", "home" },
 	{ "15-inbox", "msg:2621234,Hello_from_the_K5_world msg:2629999,Second_one back ok ok down ok", "inbox" },
@@ -112,19 +122,24 @@ static const struct { const char *name, *script, *screen; } scenes[] = {
 	{ "18-contacts", "ok 3", "contacts" },
 	{ "19-zones", "ok 4", "zones" },
 	{ "20-channels", "ok 5", "channels" },
-	{ "21-locked", "long:ctx", "home" },
+	{ "21-locked", "ctx ctx", "home" },
 	{ "22-alert", "alert:2621234,DL1ABC", "home" },
 	{ "23-quad-scan", "long:quick wait:600", "home" },
-	{ "24-vfo-b", "user1 ctx 3", "home" },
+	{ "24-vfo", "user1", "home" },
 	{ "25-freq-search", "ok 6 wait:300", "freq-search" },
 	{ "26-pager", "ok 7", "pager" },
-	{ "27-settings-pager", "long:ok down down down down ok", "settings" },
+	{ "27-settings-pager", "long:ok down down down down down down down down ok", "settings" },
 	{ "28-launcher-end", "ok up", "launcher" },
 	{ "29-packet", "ok 9 3 2 2 ctx ctx 0 ctx 2 2 2", "packet" },
 	{ "30-packet-session", "ok 9 3 2 2 ctx ctx 0 ctx 2 2 2 ok wait:200 4 4 3 3 5 5 5 7", "packet" },
 	{ "31-internet", "ok 8", "internet" },
 	{ "32-internet-info", "ok 8 ok", "internet" },
 	{ "33-internet-input", "ok 8 ok ok 6 6 6 8 8 6 6 2 2 2", "internet" },
+	{ "34-contacts-hold", "long:ctx", "contacts" },
+	{ "35-unlocked", "ctx ctx wait:700 ctx ctx", "home" },
+	{ "36-f-hold-digit", "user1 long:8", "home" },
+	{ "37-settings-system", "long:ok up ok", "settings" },
+	{ "38-settings-radio", "long:ok down down ok", "settings" },
 };
 
 int main(int argc, char **argv)
@@ -141,6 +156,9 @@ int main(int argc, char **argv)
 	for (size_t i = 0; i < sizeof scenes / sizeof scenes[0]; i++) {
 		char err[256] = "", path[512];
 		sim_reset(g, SIM_MAP_K);
+		ui_svc_setting_set(UI_SET_DUAL_B, 5);	// pane B: channel 5
+		ui_app_init();
+		(void)sim_run("wait:20", err, sizeof err);	// a tick: the panes read the radio
 		if (!sim_run(scenes[i].script, err, sizeof err)) {
 			fprintf(stderr, "%s: %s\n", scenes[i].name, err);
 			fails++;
