@@ -219,6 +219,7 @@ enum {
 	DL_APRS_OP_TEST_CALL,		// callsign (0-9 characters, empty = back to the settings): RAM only
 	DL_APRS_OP_SET,			// field u8 (DL_APRS_F_*), value u32 (signed as two's complement): saved
 	DL_APRS_OP_NMEA,		// an NMEA sentence, as from the host ("$GPRMC,...*hh")
+	DL_APRS_OP_K5_MESSAGE,		// "CALL text": a K5 SMS in the data mode set (-> BUSY: one still on its way)
 };
 
 // DL_APRS_OP_SET fields
@@ -250,6 +251,9 @@ enum {
 	DL_APRS_F_POWER,		// RF power: 0 = the radio's current level, n = the board's level n - 1
 	DL_APRS_F_AMBIGUITY,		// position ambiguity 0-4 (APRS101 ch. 8), for APRS packets and DMR reports
 	DL_APRS_F_MUTE,			// the speaker silent on the APRS frequency 0/1
+	DL_APRS_F_K5SMS,		// receive K5 SMS on the FM channel in use 0/1
+	DL_APRS_F_K5_FLAGS,		// K5SMS_OPT_* (speed, digipeater, for others, DTMF instead of mallu FSK)
+	DL_APRS_F_K5_VARIANT,		// RAM only: send mallu FSK in K5FSK_V_* variant 0-7, 0xFF = found by itself
 };
 
 // DL_CMD_SNMP operations (first payload byte; docs/spec/debuglink.md 3.17)

@@ -134,6 +134,8 @@ size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms);
 // mallu FSK is the form to send in (not K5SMS_OPT_DTMF); the K5FSK_V_* variant it goes out in
 bool k5sms_fsk(void);
 uint8_t k5sms_fsk_variant(void);
+// Bench tests (debug link): send in variant v (0-7) from now on instead of the one found; 0xFF = back to finding it
+void k5sms_test_variant(uint8_t v);
 void k5sms_tx_done(bool sent, uint32_t now_ms);
 
 #endif

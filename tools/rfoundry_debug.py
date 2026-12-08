@@ -98,7 +98,8 @@ STORAGE = 0x0F
 SPLIT = 0x15                        # split duplex (CONFIG_HOTSPOT_SPLIT builds only; docs/spec/debuglink.md 3.15)
 SPLIT_OP_VARIANT, SPLIT_OP_VIEW = 1, 2
 APRS = 0x11
-APRS_OP_SEND_NOW, APRS_OP_STATUS, APRS_OP_MESSAGE, APRS_OP_TEST_CALL, APRS_OP_SET, APRS_OP_NMEA = range(1, 7)
+APRS_OP_SEND_NOW, APRS_OP_STATUS, APRS_OP_MESSAGE, APRS_OP_TEST_CALL, APRS_OP_SET, APRS_OP_NMEA, \
+    APRS_OP_K5_MESSAGE = range(1, 8)
 CRASH = 0x1B                        # the crash log (CONFIG_CRASH_LOG; docs/spec/debuglink.md 3.19)
 CRASH_OP_CLEAR, CRASH_OP_TEST = range(2)
 HWOPT = 0x21                        # the board's hardware options (docs/spec/debuglink.md 3.25)
@@ -165,7 +166,7 @@ SNMP_FLAGS = {"off": 0x01, "rf_off": 0x02, "rf_write": 0x04, "usb_traps_off": 0x
 APRS_FIELDS = {name: i for i, name in enumerate(
     ["tx", "region", "freq_hz", "ssid", "lat", "lon", "pos_src", "interval_s", "smart", "via", "dmr_dst", "level",
      "path", "kiss", "dmr_udt", "after_ptt", "distance_m", "rx", "igate", "igate_tx", "digi", "txdelay",
-     "dmr_gps", "to_is", "power", "ambiguity", "mute"])}
+     "dmr_gps", "to_is", "power", "ambiguity", "mute", "k5sms", "k5_flags", "k5_variant"])}
 APRS_REGIONS = {"na": 0, "eu": 1, "au": 2, "nz": 3, "jp": 4, "cn": 5, "custom": 6}
 APRS_POS_SRCS = {"auto": 0, "gps": 1, "host": 2, "fixed": 3}
 APRS_VIAS = {"rf": 0, "dmr": 1, "both": 2}
@@ -1756,6 +1757,10 @@ class DebugLink:
         """A message with acks and retries (busy: one still waiting for its ack)."""
         self.aprs_request(APRS_OP_MESSAGE, f"{to} {text}".encode("ascii", "replace")[:REQ_MAX - 2])
 
+    def aprs_k5_message(self, to, text):
+        """A K5 SMS in the data mode set (busy: one still on its way). State: the k5sms keys of the aprs section."""
+        self.aprs_request(APRS_OP_K5_MESSAGE, f"{to} {text}".encode("ascii", "replace")[:REQ_MAX - 2])
+
     def aprs_test_call(self, call=""):
         """A RAM-only callsign for bench tests ("" = back to the radio name)."""
         self.aprs_request(APRS_OP_TEST_CALL, call.upper().encode("ascii")[:9])
@@ -2307,11 +2312,12 @@ def cmd_aprs(link, a):
         link.aprs_send_now()
     elif a.op == "status":
         link.aprs_status(" ".join(args))
-    elif a.op == "msg":
+    elif a.op in ("msg", "k5"):
         if len(args) < 2:
-            print("aprs msg: CALL TEXT", file=sys.stderr)
+            print(f"aprs {a.op}: CALL TEXT", file=sys.stderr)
             return 2
-        link.aprs_message(args[0].upper(), " ".join(args[1:]))
+        send = link.aprs_k5_message if a.op == "k5" else link.aprs_message
+        send(args[0].upper(), " ".join(args[1:]))
     elif a.op == "call":
         link.aprs_test_call(args[0] if args else "")
     elif a.op == "set":
@@ -3181,8 +3187,8 @@ def main(argv=None):
     p = sub.add_parser("ptt")
     p.add_argument("--seconds", type=float, required=True)
     p = sub.add_parser("aprs", help="APRS: send now, status, message, test call, settings, NMEA (docs/spec/aprs.md)")
-    p.add_argument("op", choices=["send", "status", "msg", "call", "set", "nmea"])
-    p.add_argument("args", nargs="*", help="status: TEXT; msg: CALL TEXT; call: [CALLSIGN]; set: FIELD VALUE "
+    p.add_argument("op", choices=["send", "status", "msg", "k5", "call", "set", "nmea"])
+    p.add_argument("args", nargs="*", help="status: TEXT; msg / k5 (K5 SMS): CALL TEXT; call: [CALLSIGN]; set: FIELD VALUE "
                    f"(fields {', '.join(APRS_FIELDS)}; region na|eu|au|nz|jp|cn|custom, pos_src auto|gps|host|fixed, "
                    "via rf|dmr|both, lat / lon in degrees, freq_hz in Hz or MHz with a point); nmea: SENTENCE")
     p = sub.add_parser("snmp", help="the SNMP agent: status, settings, communities, test notification "

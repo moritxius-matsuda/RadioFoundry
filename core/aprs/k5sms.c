@@ -249,6 +249,7 @@ static struct {
 	k5fsk_rx_t fsk;
 	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: what we last heard, else the one the tries reached
 	bool fsk_heard;		// fsk_order came from a frame we heard
+	uint8_t test_variant;	// k5sms_test_variant: 0-7 fixed, else found by itself
 	bool fsk_flip;		// we send FSK inverted (K5FSK_V_INVERT)
 	bool fsk_sure;		// an FSK packet of ours got its ACK: the polarity in use is right
 	bool sent_fsk;		// our last try went out as FSK
@@ -266,6 +267,12 @@ void k5sms_init(k5sms_inbox_fn inbox)
 	memset(&k, 0, sizeof(k));
 	k.inbox = inbox;
 	k.v.fsk_variant = K5SMS_FSK_NONE;
+	k.test_variant = 0xFFu;
+}
+
+void k5sms_test_variant(uint8_t v)
+{
+	k.test_variant = v;
 }
 
 void k5sms_set_opts(uint8_t opts)
@@ -796,6 +803,8 @@ bool k5sms_fsk(void)
 
 uint8_t k5sms_fsk_variant(void)
 {
+	if (k.test_variant <= (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST | K5FSK_V_INVERT))
+		return k.test_variant;
 	return (uint8_t)(k.fsk_order | (k.fsk_flip ? K5FSK_V_INVERT : 0u));
 }
 

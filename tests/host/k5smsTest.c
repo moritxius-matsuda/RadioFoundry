@@ -631,6 +631,12 @@ static void test_fsk(void)
 	}
 	for (int i = 0; i < 8; i++)
 		CHECK(seen[i]);
+	// A bench sweep fixes the variant; 0xFF hands it back to the search
+	uint8_t found = k5sms_fsk_variant();
+	k5sms_test_variant(5);
+	CHECK(k5sms_fsk_variant() == 5u);
+	k5sms_test_variant(0xFF);
+	CHECK(k5sms_fsk_variant() == found);
 }
 
 int main(void)

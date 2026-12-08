@@ -14,6 +14,9 @@
 #include "aprs/aprs.h"
 #include "board.h"
 #include "aprs/aprs_beacon.h"
+#if CONFIG_APRS_RX
+#include "aprs/k5sms.h"
+#endif
 
 static const char *word(uint8_t v, const char *const *names, uint8_t n)
 {
@@ -37,6 +40,7 @@ static void view_settings(dl_text_t *t)
 		c.dmr_udt, c.kiss, c.rx_on, c.igate);
 	dl_text(t, "set.aprs_igate_tx=%u\nset.aprs_digi=%u\nset.aprs_to_is=%u\nset.aprs_mute=%u\n", c.igate_tx, c.digi, c.to_is,
 		c.mute);
+	dl_text(t, "set.k5sms=%u\nset.k5_flags=%u\n", c.k5sms, c.k5_flags);
 }
 
 void debuglink_view_aprs(uint8_t part, dl_text_t *t)
@@ -87,6 +91,15 @@ void debuglink_view_aprs(uint8_t part, dl_text_t *t)
 		dl_text_kv_str(t, "aprs.msg_from", m.from);
 		dl_text_kv_str(t, "aprs.msg_text", m.text);
 	}
+	static const char *const k5states[] = { "idle", "sending", "waiting", "delivered", "failed" };
+	k5sms_view_t k5;
+	k5sms_get_view(&k5);
+	dl_text(t, "k5sms.state=%s\nk5sms.tries=%u\nk5sms.rx_packets=%u\nk5sms.rx_bad=%u\nk5sms.rx_fixed=%u\n",
+		word((uint8_t)k5.state, k5states, 5), k5.tries, (unsigned)k5.rx_packets, (unsigned)k5.rx_bad,
+		(unsigned)k5.rx_fixed);
+	dl_text(t, "k5sms.rx_fsk=%u\nk5sms.rx_msgs=%u\nk5sms.tx_packets=%u\nk5sms.fsk_heard=%d\nk5sms.fsk_send=%u\n"
+		"k5sms.fsk=%u\n", (unsigned)k5.rx_fsk, (unsigned)k5.rx_msgs, (unsigned)k5.tx_packets,
+		k5.fsk_variant == K5SMS_FSK_NONE ? -1 : (int)k5.fsk_variant, k5sms_fsk_variant(), k5sms_fsk() ? 1u : 0u);
 #endif
 }
 
@@ -154,6 +167,15 @@ static uint8_t set_field(uint8_t field, uint32_t val)
 	case DL_APRS_F_DIGI: c.digi = (uint8_t)val; break;
 	case DL_APRS_F_TO_IS: c.to_is = val != 0; break;
 	case DL_APRS_F_MUTE: c.mute = val != 0; break;
+	case DL_APRS_F_K5SMS: c.k5sms = val != 0; break;
+	case DL_APRS_F_K5_FLAGS: c.k5_flags = (uint8_t)(val & 0x1Fu); break;
+	case DL_APRS_F_K5_VARIANT:	// RAM only
+#if CONFIG_APRS_RX
+		k5sms_test_variant((uint8_t)val);
+		return DL_ST_OK;
+#else
+		return DL_ST_UNAVAILABLE;
+#endif
 	case DL_APRS_F_POWER:
 		if (val > board.power_count) {
 			return DL_ST_BAD_ARG;
@@ -203,6 +225,21 @@ size_t debuglink_cmd_aprs(const uint8_t *req, uint16_t len, uint8_t *out, size_t
 		}
 		*sp = '\0';
 		st = aprs_send_message(text, sp + 1) ? DL_ST_OK : DL_ST_BUSY;
+		break;
+	}
+	case DL_APRS_OP_K5_MESSAGE: {
+#if CONFIG_APRS_RX
+		text_arg(text, a, n);
+		char *sp = strchr(text, ' ');
+		if (sp == NULL) {
+			st = DL_ST_BAD_ARG;
+			break;
+		}
+		*sp = '\0';
+		st = k5sms_send(text, sp + 1) ? DL_ST_OK : DL_ST_BUSY;
+#else
+		st = DL_ST_UNAVAILABLE;
+#endif
 		break;
 	}
 	case DL_APRS_OP_TEST_CALL:
