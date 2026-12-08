@@ -25,6 +25,7 @@ static const double ROW[4] = { 697, 770, 852, 941 }, COL[4] = { 1209, 1336, 1477
 static const char *KEYS = "123A456B789C*0#D";
 static int16_t audio[RATE * 40];
 static uint32_t seed = 1;
+static double col_gain = 1.0;	// the column tone's level against the row tone's (twist)
 
 static double noise(void)
 {
@@ -42,7 +43,8 @@ static size_t synth(const char *digits, unsigned on_ms, unsigned off_ms, double 
 		int k = (int)(strchr(KEYS, *d) - KEYS);
 		double fr = ROW[k / 4], fc = COL[k % 4];
 		for (unsigned i = 0; i < on_ms * RATE / 1000u; i++, n++)
-			audio[n] = (int16_t)(amp * (sin(2 * 3.14159265358979 * fr * i / RATE) + sin(2 * 3.14159265358979 * fc * i / RATE)) +
+			audio[n] = (int16_t)(amp * (sin(2 * 3.14159265358979 * fr * i / RATE) +
+						    col_gain * sin(2 * 3.14159265358979 * fc * i / RATE)) +
 					     noise_amp * noise());
 		for (unsigned i = 0; i < off_ms * RATE / 1000u; i++, n++)
 			audio[n] = (int16_t)(noise_amp * noise());
@@ -96,6 +98,37 @@ static void test_packet(void)
 	CHECK(!k5sms_call(call, (const uint8_t *)"dl1abc "));
 }
 
+// One digit off is repaired: lost, counted twice or wrong, at the start, middle and end; two off are not
+static void test_repair(void)
+{
+	uint8_t p[K5SMS_PACKET], q[K5SMS_PACKET];
+	char d[K5SMS_DIGITS_MAX + 1];
+	uint8_t nib[K5SMS_DIGITS_MAX + 2], t[K5SMS_DIGITS_MAX + 2];
+	k5sms_build(p, K5SMS_MSG, 7, "DF5LC", "OK8LC", "repair me", 9);
+	size_t n = k5sms_digits(p, d);
+	for (size_t i = 0; i < n; i++)
+		nib[i] = (uint8_t)k5sms_nibble(d[i]);
+	CHECK(k5sms_unpack(nib, n, q) && memcmp(p, q, sizeof p) == 0);
+	size_t at[3] = { 0, n / 2u, n - 1u };
+	for (int j = 0; j < 3; j++) {
+		size_t a = at[j];
+		memcpy(t, nib, a);	// lost
+		memcpy(&t[a], &nib[a + 1u], n - a - 1u);
+		CHECK(!k5sms_unpack(t, n - 1u, q) && k5sms_repair(t, n - 1u, q) && memcmp(p, q, sizeof p) == 0);
+		memcpy(t, nib, a + 1u);	// twice
+		memcpy(&t[a + 1u], &nib[a], n - a);
+		CHECK(k5sms_repair(t, n + 1u, q) && memcmp(p, q, sizeof p) == 0);
+		memcpy(t, nib, n);	// wrong
+		t[a] ^= 5u;
+		CHECK(k5sms_repair(t, n, q) && memcmp(p, q, sizeof p) == 0);
+	}
+	memcpy(t, nib, n);
+	t[3] ^= 1u;
+	t[n - 4u] ^= 2u;
+	CHECK(!k5sms_repair(t, n, q));
+	CHECK(!k5sms_repair(nib, 5, q));
+}
+
 static void test_decoder(void)
 {
 	const char *all = "0123456789ABCD*#00112233";
@@ -107,6 +140,33 @@ static void test_decoder(void)
 	CHECK(strcmp(heard, all) == 0);
 	decode("", 70, 60, 6000, 4000);		// noise alone
 	CHECK(nheard == 0);
+	// What an FM receiver makes of a handheld's tones: the column tone 10 dB below the row tone (de-emphasis of tones
+	// sent without pre-emphasis takes about 7 dB more off 1633 Hz than off 697 Hz), or 6 dB above it, at the fastest
+	// speed and with noise. The old 9 dB limit lost most digits of the first two
+	col_gain = 0.32;
+	decode(all, 50, 40, 6000, 600);
+	CHECK(strcmp(heard, all) == 0);
+	col_gain = 0.3;
+	decode(all, 70, 60, 2500, 500);
+	CHECK(strcmp(heard, all) == 0);
+	col_gain = 2.0;
+	decode(all, 50, 40, 3000, 500);
+	CHECK(strcmp(heard, all) == 0);
+	col_gain = 1.0;
+	// loud noise alone, and a single row or column tone with noise, give nothing
+	decode("", 70, 60, 6000, 6000);
+	CHECK(nheard == 0);
+	for (int t = 0; t < 8; t++) {
+		double f = t < 4 ? ROW[t] : COL[t - 4];
+		k5sms_dtmf_t d;
+		k5sms_dtmf_init(&d, RATE);
+		for (size_t i = 0; i < RATE * 2u; i++)
+			audio[i] = (int16_t)(8000.0 * sin(2 * 3.14159265358979 * f * i / RATE) + 1500.0 * noise());
+		nheard = 0;
+		for (size_t i = 0; i < RATE * 2u; i += 160)
+			k5sms_dtmf_feed(&d, &audio[i], 160, collect, NULL);
+		CHECK(nheard == 0);
+	}
 }
 
 // Two stations: what one sends goes to the other as audio
@@ -513,11 +573,58 @@ static void test_fsk(void)
 	CHECK(k5sms_fsk() && k5sms_fsk_variant() == (K5FSK_V_LSBFIRST | K5FSK_V_INVERT));
 	k5sms_set_opts(0);
 	CHECK(!k5sms_fsk());
+
+	// Our polarity follows the answers: a try without an ACK turns it over, an ACK keeps it from then on
+	k5sms_init(inbox);
+	k5sms_set_opts(K5SMS_OPT_FSK);
+	uint32_t t = 10000;
+	k5sms_tick("DF5LC", t);
+	CHECK(k5sms_send("OK8LC", "polarity"));
+	k5sms_tick("DF5LC", t);
+	CHECK(k5sms_tx_pending(t) && k5sms_tx_take_fsk(frame, t) == K5FSK_CHIPS);
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) == 0u);
+	k5sms_tx_done(true, t += 1000);
+	k5sms_tick("DF5LC", t += K5SMS_ACK_WAIT_MS);		// no answer
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
+	CHECK(k5sms_tx_pending(t) && k5sms_tx_take_fsk(frame, t) == K5FSK_CHIPS);
+	k5sms_tx_done(true, t += 1000);
+	k5sms_view_t vw;
+	// the ACK for that try: the inverted polarity stays, also after the next unanswered message
+	uint8_t sent[K5SMS_PACKET];
+	k5fsk_rx_init(&fsk_rx, RATE);
+	n = fsk_audio(frame, 0, 1200.0, 0, 0.0);
+	fsk_n = 0;
+	for (size_t i = 0; i < n; i += 64)
+		k5fsk_rx_feed(&fsk_rx, &audio[i], n - i < 64 ? n - i : 64, fsk_packet, NULL);
+	CHECK(fsk_n == 1);
+	memcpy(sent, fsk_got, sizeof sent);
+	k5sms_build(p, K5SMS_ACK, sent[3], "DF5LC", "OK8LC", "", 0);
+	k5fsk_frame(p, 0, frame);
+	n = fsk_audio(frame, 0, 1200.0, 0, 0.0);
+	k5sms_rx_start(RATE);
+	for (size_t i = 0; i < n; i += 64)
+		k5sms_rx_audio(&audio[i], n - i < 64 ? n - i : 64, t);
+	k5sms_get_view(&vw);
+	CHECK(vw.state == K5SMS_DELIVERED);
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
+	CHECK(k5sms_send("OK8LC", "again"));
+	k5sms_tick("DF5LC", t += 3000);
+	CHECK(k5sms_tx_pending(t) && k5sms_tx_take_fsk(frame, t) == K5FSK_CHIPS);
+	k5sms_tx_done(true, t += 1000);
+	k5sms_tick("DF5LC", t += K5SMS_ACK_WAIT_MS);
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
+	// a new polarity setting starts over
+	k5sms_set_opts(K5SMS_OPT_FSK | K5SMS_OPT_FSKINV);
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
+	k5sms_set_opts(K5SMS_OPT_FSK);
+	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) == 0u);
+	k5sms_set_opts(0);
 }
 
 int main(void)
 {
 	test_packet();
+	test_repair();
 	test_decoder();
 	test_engine();
 	test_mallu();

@@ -36,6 +36,13 @@ void usb_port_soft_disconnect(bool disconnect)
 	}
 }
 
+uint16_t usb_port_frame(void)
+{
+	const USB_OTG_DeviceTypeDef *dev = (const USB_OTG_DeviceTypeDef *)(USB_OTG_FS_PERIPH_BASE + USB_OTG_DEVICE_BASE);
+
+	return (uint16_t)((dev->DSTS & USB_OTG_DSTS_FNSOF) >> USB_OTG_DSTS_FNSOF_Pos);
+}
+
 void OTG_FS_IRQHandler(void)
 {
 	tud_int_handler(0);

@@ -157,9 +157,12 @@ int k5sms_dtmf_block(k5sms_dtmf_t *d)
 	}
 	int64_t en = (int64_t)d->energy * d->n;
 	bool ok = d->energy >= (uint64_t)200u * 200u * d->n;	// not silence (rms 200 of 32768)
-	ok = ok && p[r] * 16 >= en && p[c] * 16 >= en;		// both tones there
-	ok = ok && (p[r] + p[c]) * 10 >= en * 3;		// and most of the signal (not speech or noise)
-	ok = ok && p[r] <= p[c] * 8 && p[c] <= p[r] * 8;	// twist within 9 dB
+	// Both tones there and most of the signal (not speech or noise). The column tone can arrive well below the row
+	// tone: a handheld's tone generator feeds the modulator after its pre-emphasis, and the receiver's de-emphasis then
+	// takes about 7 dB more off 1633 Hz than off 697 Hz. A 9 dB twist limit lost most digits of such a sender
+	ok = ok && p[r] * 64 >= en && p[c] * 64 >= en;
+	ok = ok && (p[r] + p[c]) * 10 >= en * 3;
+	ok = ok && p[r] <= p[c] * 20 && p[c] <= p[r] * 20;	// twist within 13 dB either way
 	for (int i = 0; i < 4 && ok; i++) {
 		if (i != r && p[i] * 4 > p[r])
 			ok = false;		// one row, clearly
@@ -245,6 +248,9 @@ static struct {
 	uint16_t nn;
 	k5fsk_rx_t fsk;
 	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: the setting, then what we last heard
+	bool fsk_flip;		// we send FSK with the setting's polarity the other way round
+	bool fsk_sure;		// an FSK packet of ours got its ACK: the polarity in use is right
+	bool sent_fsk;		// our last try went out as FSK
 	bool fsk_hold;		// a frame is coming in: we keep quiet until fsk_until at most
 	uint32_t fsk_until;
 	struct {
@@ -265,6 +271,8 @@ void k5sms_set_opts(uint8_t opts)
 {
 	if ((opts & K5SMS_OPT_FSKORDER) != (k.opts & K5SMS_OPT_FSKORDER) || k.v.fsk_variant == K5SMS_FSK_NONE)
 		k.fsk_order = (uint8_t)((opts & K5SMS_OPT_FSKORDER) >> 6);
+	if ((opts & K5SMS_OPT_FSKINV) != (k.opts & K5SMS_OPT_FSKINV))
+		k.fsk_flip = k.fsk_sure = false;	// a new polarity setting starts over
 	k.opts = opts;
 }
 
@@ -427,6 +435,10 @@ void k5sms_tick(const char *me, uint32_t now_ms)
 	}
 	if (k.out_active && k.wait_ack && now_ms - k.sent_ms >= K5SMS_ACK_WAIT_MS) {
 		k.wait_ack = false;
+		// No answer to FSK: the other chip may hear our deviation the wrong way round (the polarity of what we hear
+		// says nothing about it). Until one gets through, every try that went unanswered turns it over
+		if (k.sent_fsk && !k.fsk_sure)
+			k.fsk_flip = !k.fsk_flip;
 		if (k.out_tries < K5SMS_TRIES) {
 			k.next_ms = now_ms;	// again
 			if (!k.out_digi)
@@ -578,8 +590,11 @@ static void packet_in(const uint8_t *p, uint32_t now_ms)
 	bool for_me = k.me[0] != '\0' && strcmp(to, k.me) == 0;
 	bool to_all = strcmp(to, "ALL") == 0;
 	if (type == K5SMS_ACK || type == K5SMS_NAK || type == K5SMS_NETACK) {
-		if (for_me && k.out_active && k.wait_ack && id == k.out_id && strcmp(from, k.ack_from) == 0)
+		if (for_me && k.out_active && k.wait_ack && id == k.out_id && strcmp(from, k.ack_from) == 0) {
+			if (k.sent_fsk)
+				k.fsk_sure = true;	// heard: keep this polarity
 			finish(type == K5SMS_NAK ? K5SMS_FAILED : K5SMS_DELIVERED);
+		}
 		return;
 	}
 	if (type == K5SMS_PATH) {
@@ -619,16 +634,58 @@ static void packet_in(const uint8_t *p, uint32_t now_ms)
 	deliver(from, text, to_all, now_ms);
 }
 
+bool k5sms_repair(const uint8_t *nib, size_t n, uint8_t *pkt)
+{
+	uint8_t t[K5SMS_DIGITS_MAX + 1u];
+	if (n + 1u > sizeof t || n < 11u)
+		return false;
+	if ((n & 1u) != 0) {
+		// A digit lost (two tones too short or too weak): put each value at each place
+		for (size_t at = 0; at <= n; at++) {
+			memcpy(t, nib, at);
+			memcpy(&t[at + 1u], &nib[at], n - at);
+			for (uint8_t v = 0; v < 16u; v++) {
+				t[at] = v;
+				if (k5sms_unpack(t, n + 1u, pkt))
+					return true;
+			}
+		}
+		// A digit counted twice (a tone broken by a fade): leave each one out
+		for (size_t at = 0; at < n; at++) {
+			memcpy(t, nib, at);
+			memcpy(&t[at], &nib[at + 1u], n - at - 1u);
+			if (k5sms_unpack(t, n - 1u, pkt))
+				return true;
+		}
+		return false;
+	}
+	// One digit heard wrong: each other value at each place
+	memcpy(t, nib, n);
+	for (size_t at = 0; at < n; at++) {
+		for (uint8_t v = 1; v < 16u; v++) {
+			t[at] = (uint8_t)((nib[at] + v) & 15u);
+			if (k5sms_unpack(t, n, pkt))
+				return true;
+		}
+		t[at] = nib[at];
+	}
+	return false;
+}
+
 static void end_packet(uint32_t now_ms)
 {
 	if (k.nn == 0)
 		return;
 	uint8_t p[K5SMS_PACKET];
 	k.v.rx_packets++;
-	if (k5sms_unpack(k.nib, k.nn, p))
+	if (k5sms_unpack(k.nib, k.nn, p)) {
 		packet_in(p, now_ms);
-	else
+	} else if (k5sms_repair(k.nib, k.nn, p)) {
+		k.v.rx_fixed++;
+		packet_in(p, now_ms);
+	} else {
 		k.v.rx_bad++;
+	}
 	k.nn = 0;
 }
 
@@ -722,6 +779,8 @@ size_t k5sms_tx_take(char *out, uint32_t now_ms)
 	uint8_t p[K5SMS_PACKET];
 	if (!take_packet(p, now_ms))
 		return 0;
+	if (k.sending == 1)
+		k.sent_fsk = false;
 	return k5sms_digits(p, out);
 }
 
@@ -732,7 +791,8 @@ bool k5sms_fsk(void)
 
 uint8_t k5sms_fsk_variant(void)
 {
-	return (uint8_t)(k.fsk_order | ((k.opts & K5SMS_OPT_FSKINV) != 0 ? K5FSK_V_INVERT : 0u));
+	bool inv = ((k.opts & K5SMS_OPT_FSKINV) != 0) != k.fsk_flip;
+	return (uint8_t)(k.fsk_order | (inv ? K5FSK_V_INVERT : 0u));
 }
 
 size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms)
@@ -740,6 +800,8 @@ size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms)
 	uint8_t p[K5SMS_PACKET];
 	if (!take_packet(p, now_ms))
 		return 0;
+	if (k.sending == 1)
+		k.sent_fsk = true;
 	k5fsk_frame(p, k5sms_fsk_variant(), frame);
 	return K5FSK_CHIPS;
 }

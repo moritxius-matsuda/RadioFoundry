@@ -117,6 +117,20 @@ typedef struct {
 	bool was_connected;
 } hostlink_session_t;
 
+// After the radio's own transmission (hostlink_policy.c, no RTOS; docs/spec/gotchas.md 9.13). Its RF can upset the
+// USB port: the controller stops hearing the host, or the host gives up on the port. A port that had a host before the
+// key-up and doesn't hear it for HOSTLINK_TX_DEAF_MS within HOSTLINK_TX_WATCH_MS after the key-down is reattached
+#define HOSTLINK_TX_WATCH_MS	3000u
+#define HOSTLINK_TX_DEAF_MS	1000u
+typedef struct {
+	bool in_tx, heard, armed, unheard;
+	uint32_t end_ms, unheard_ms;
+} hostlink_tx_watch_t;
+// Fed every pass: tx = the radio transmits now, hears = the port's hears_host(). True once: reattach the port now
+bool hostlink_tx_watch(hostlink_tx_watch_t *w, bool tx, bool hears, uint32_t now_ms);
+// The reattaches hostlink_tx_watch asked for since boot
+uint32_t hostlink_tx_reattaches(void);
+
 // Why hotspot mode was last left (HOSTLINK_STAY = not left yet since boot), for the debug link
 hostlink_leave_t hostlink_last_leave(void);
 

@@ -49,7 +49,8 @@ Frames wait in a queue (8 frames, 1200 bytes) until the radio is on the channel.
 ## 3. Host
 
 A KISS program on the host (USB serial) sends connected-mode frames from our callsign through the same queue; they
-switch the channel like the terminal does. Received non-UI frames go to the host as KISS frames. While the terminal
+switch the channel like the terminal does. Received non-UI frames go to the host as KISS frames. If a transmission
+takes the USB port off the host, the radio restarts the port about a second after it ([gotchas.md](gotchas.md) 9.13). While the terminal
 is closed, the radio takes no incoming connection, so the host program can answer it.
 
 ## 4. Internet services

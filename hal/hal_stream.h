@@ -25,6 +25,10 @@ typedef struct {
 	// Optional (NULL: none): leave the bus and come back, so the host sees an unplug and finds the port again (USB).
 	// For a host whose USB port gave up on the radio during its own transmission
 	void (*reattach)(void);
+	// Optional (NULL: can't tell): a host is on the line now (USB: configured, not suspended, and its start of frame
+	// markers still coming in since the last call). Lets the host link notice a port the radio's own transmission
+	// upset and reattach it (docs/spec/gotchas.md 9.13)
+	bool (*hears_host)(void);
 } hal_stream_t;
 
 #endif

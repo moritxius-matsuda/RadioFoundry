@@ -642,6 +642,16 @@ datagram of an NTB only after it. macOS packs several frames into one NTB in a b
 and with one receive NTB the link then went dead both ways for good, re-enumeration included. Also: TinyUSB after
 0.21.0 fixes a DWC2 race on the TX FIFO empty interrupt mask (an IN transfer that never completes).
 
+**9.13 The radio's own transmission can take the USB port off the host.** Symptom: a KISS program (packet radio) lost
+the radio's serial port at a transmission and didn't get it back. Cause: the transmitter's RF near the cable (VHF and
+high power most) upsets the USB controller: it stops hearing the host's start of frame markers, or the host gives up
+on the port. Only a reattach (stack stopped, controller reset, an unplug the host sees) brought it back, and that ran
+only after a debug link key run. Rule: the host link watches the port after every transmission
+(`hostlink_tx_watch`, `hal_stream_t.hears_host`: configured, not suspended, the frame number still moving). A port that
+had a host before the key-up and doesn't hear it for 1 s within 3 s after the key-down is reattached; the host finds
+it again about a second later and a KISS program has to open it again. `hostlink.tx_reattach` counts them. Less RF on
+the cable (low power, the antenna away from it, a ferrite) avoids the drop.
+
 ## 10. Flash and storage
 
 **10.1 The HR_C7000 data flash driver was stubbed.** Read returned an uninitialized value and program / erase did nothing, so

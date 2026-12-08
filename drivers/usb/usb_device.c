@@ -429,6 +429,23 @@ static size_t cdc_write(const uint8_t *buf, size_t len)
 	return done;
 }
 
+// Called every pass of the host link (a few ms apart): a host sends a start of frame every millisecond, so the frame
+// number moved since the last call unless the controller stopped hearing it
+static bool cdc_hears_host(void)
+{
+	static uint16_t last_frame;
+
+	if (!stack_enter()) {
+		return false;
+	}
+	uint16_t frame = usb_port_frame();
+	bool heard = tud_mounted() && !tud_suspended() && (frame != last_frame);
+
+	last_frame = frame;
+	stack_leave();
+	return heard;
+}
+
 // What a power-on does for the port, without one: the USB task stops the stack, resets the controller and starts it
 // again, and the host finds the port anew. A soft disconnect alone isn't enough: a controller upset by the radio's own
 // transmission can stay deaf to the host until it is reset
@@ -448,4 +465,5 @@ const hal_stream_t usb_cdc_stream = {
 	.wait_rx = cdc_wait_rx,
 	.write = cdc_write,
 	.reattach = cdc_reattach,
+	.hears_host = cdc_hears_host,
 };

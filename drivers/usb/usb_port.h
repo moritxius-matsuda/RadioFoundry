@@ -13,6 +13,9 @@
 void usb_port_init(void);
 // Platform: drop (true) or restore (false) the D+ pull-up, so the host sees an unplug and enumerates again
 void usb_port_soft_disconnect(bool disconnect);
+// Platform: the frame number of the last start of frame the controller took (it counts up every millisecond while a
+// host drives the bus, and stands still when the controller no longer hears it)
+uint16_t usb_port_frame(void);
 
 // Board: the identity the radio enumerates with (boards/<board>/usb_<board>.c defines board_usb_ids)
 typedef struct {

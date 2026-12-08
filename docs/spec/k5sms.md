@@ -50,7 +50,13 @@ parts of the answer received so far.
 - Every byte as two DTMF digits, high nibble first: 0-9 = `0`-`9`, 10-13 = `A`-`D`, 14 = `*`, 15 = `#`.
 - Sent at 70 ms tone / 60 ms pause (Normal; Fast 50 / 40 ms, Slow 100 / 100 ms), after 400 ms of carrier, with 300 ms of carrier after the last digit.
 - On the user's FM channel, with its transmit CTCSS or DCS. A DMR or receive-only channel sends nothing.
-- A pause of 250 ms ends a received packet. An odd digit count or fewer than 12 digits is dropped.
+- A pause of 250 ms ends a received packet. Fewer than 12 digits are dropped. A packet whose magic or CRC is wrong is
+  repaired if one digit is off: a lost digit (odd count) is tried as every value at every place, a digit counted
+  twice is left out at every place, a wrong digit is tried as every other value. The first change that makes magic
+  and CRC right is taken (`rx_fixed`), at most about 2300 CRCs per packet.
+- The decoder takes a digit when both tones hold most of the block's energy and lie within 13 dB of each other. A
+  handheld's tone generator feeds its modulator after the pre-emphasis, so the receiver's de-emphasis puts the column
+  tone up to about 7 dB below the row tone; a 9 dB limit lost most digits of such a sender.
 
 ### 2.1 FSK
 
@@ -70,8 +76,10 @@ frequencies an FM receiver's sub-audio high-pass and de-emphasis remove.
 
 The chip puts a 16-bit word on the air in an order and polarity that are not documented. The receiver tries all
 eight variants (bit 0 low byte first, bit 1 least significant bit first, bit 2 inverted) and keeps the byte and bit
-order of the last good packet for sending. The polarity is not learned (the receive filters can flip what it looks
-like) and comes from a setting.
+order of the last good packet for sending. The polarity can't be learned from what we hear (the receive filters can
+flip what it looks like): it starts from the setting, and a try of ours that went out as FSK and got no answer turns
+it over for the next one. The first ACK to an FSK packet of ours keeps the polarity in use from then on; a change of
+the setting starts over.
 
 Receiver: the audio's baseline is taken off with a 30 Hz low-pass, zero crossings pull four chip clocks that sample
 0, 0.1, 0.2 and 0.3 chip later. A clock looks for 13 of 15 changes ahead of the sync, then the sync's 16 chip pairs

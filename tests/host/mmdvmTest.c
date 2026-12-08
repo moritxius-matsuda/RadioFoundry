@@ -1490,6 +1490,54 @@ static void test_morse(void)
 	CHECK(mo.done && mo.units == 5);
 }
 
+// The port after the radio's own transmission (gotchas 9.13): a host lost in it gets a reattach, once
+static void test_hostlink_tx_watch(void)
+{
+	hostlink_tx_watch_t w = { 0 };
+	uint32_t t = 1000;
+
+	// No host before the key-up: never a reattach
+	CHECK(!hostlink_tx_watch(&w, false, false, t));
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 5));
+	for (int i = 0; i < 1000; i++) {
+		CHECK(!hostlink_tx_watch(&w, false, false, t += 5));
+	}
+	// A host, a transmission, the host back at once: nothing
+	CHECK(!hostlink_tx_watch(&w, false, true, t += 5));
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 5));
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 2000));
+	CHECK(!hostlink_tx_watch(&w, false, true, t += 5));
+	for (int i = 0; i < 1000; i++) {
+		CHECK(!hostlink_tx_watch(&w, false, (i % 50) != 0, t += 5));	// a missed frame now and then
+	}
+	// A host lost in the transmission: one reattach HOSTLINK_TX_DEAF_MS after the key-down
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 5));
+	uint32_t down = t += 1500;
+	int fired = 0;
+	uint32_t at = 0;
+	CHECK(!hostlink_tx_watch(&w, false, false, down));
+	for (int i = 0; i < 1000; i++) {
+		t += 5;
+		if (hostlink_tx_watch(&w, false, false, t)) {
+			fired++;
+			at = t;
+		}
+	}
+	CHECK(fired == 1);
+	CHECK(at - down >= HOSTLINK_TX_DEAF_MS && at - down < HOSTLINK_TX_DEAF_MS + 10);
+	// Frames back to back (packet): the watch carries over a key-up made while it runs
+	CHECK(!hostlink_tx_watch(&w, false, true, t += 5));
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 5));
+	CHECK(!hostlink_tx_watch(&w, false, false, t += 500));
+	CHECK(!hostlink_tx_watch(&w, true, false, t += 5));	// the next frame, the host still unheard
+	CHECK(!hostlink_tx_watch(&w, false, false, down = t += 500));
+	fired = 0;
+	for (int i = 0; i < 400; i++) {
+		fired += hostlink_tx_watch(&w, false, false, t += 5) ? 1 : 0;
+	}
+	CHECK(fired == 1);
+}
+
 int main(void)
 {
 	test_framer();
@@ -1516,6 +1564,7 @@ int main(void)
 	test_morse();
 	test_ext_space();
 	test_hostlink_dtr();
+	test_hostlink_tx_watch();
 	test_trial();
 	test_end();
 	if (failures == 0) {

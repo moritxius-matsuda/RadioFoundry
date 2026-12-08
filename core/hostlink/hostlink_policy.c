@@ -35,3 +35,39 @@ bool hostlink_trial_failed(bool open, bool dropped, bool junk, uint32_t since_en
 {
 	return !open && (dropped || junk || (since_entry_ms > HOSTLINK_HOTSPOT_OPEN_MS));
 }
+
+bool hostlink_tx_watch(hostlink_tx_watch_t *w, bool tx, bool hears, uint32_t now_ms)
+{
+	if (tx) {
+		if (!w->in_tx) {
+			w->in_tx = true;
+			w->armed = w->armed || w->heard;	// a port with a host before this key-up, or one still watched
+		}
+		return false;
+	}
+	if (w->in_tx) {
+		w->in_tx = false;
+		w->end_ms = now_ms;
+		w->unheard = false;		// the deaf time counts from the key-down
+	}
+	w->heard = hears;
+	if (!w->armed) {
+		return false;
+	}
+	if (hears) {
+		w->armed = false;		// the host is back (or never left)
+		return false;
+	}
+	if (!w->unheard) {
+		w->unheard = true;
+		w->unheard_ms = now_ms;
+	}
+	if (now_ms - w->unheard_ms >= HOSTLINK_TX_DEAF_MS) {
+		w->armed = false;
+		return true;
+	}
+	if (now_ms - w->end_ms >= HOSTLINK_TX_WATCH_MS) {
+		w->armed = false;
+	}
+	return false;
+}

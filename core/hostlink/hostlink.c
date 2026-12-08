@@ -41,6 +41,7 @@
 #include "net/ppp.h"
 #endif
 #include "debuglink/dlog.h"
+#include "radio/radio.h"
 #include "settings/settings.h"
 #if CONFIG_WATCHDOG
 #include "app/watchdog.h"
@@ -75,6 +76,8 @@ static volatile hostlink_mode_t mode = HOSTLINK_IDLE;
 static volatile hostlink_leave_t last_leave = HOSTLINK_STAY;
 static volatile bool hotspot_allowed = true;
 static volatile bool exit_requested;
+static hostlink_tx_watch_t tx_watch;	// the port after the radio's own transmission (gotchas 9.13)
+static volatile uint32_t tx_reattaches;
 static volatile int8_t usb_switch = -1;		// a personality switch asked for: 1 network, 0 serial, -1 none
 #if CONFIG_NET_PPP
 static volatile int8_t ppp_switch = -1;		// PPP asked for: 1 start, 0 end, -1 none
@@ -107,6 +110,11 @@ hostlink_mode_t hostlink_mode(void)
 	}
 #endif
 	return mode;
+}
+
+uint32_t hostlink_tx_reattaches(void)
+{
+	return tx_reattaches;
 }
 
 uint32_t hostlink_hotspot_noise(void)
@@ -572,6 +580,12 @@ static void hostlink_task(void *arg)
 		cps_fast_tick(now);		// the fast codeplug protocol: session time-out, a commit's next sector
 #endif
 		usb_switch_now();
+		if ((port->hears_host != NULL) && (port->reattach != NULL) &&
+		    hostlink_tx_watch(&tx_watch, radio_get_state() == RS_TX, port->hears_host(), now)) {
+			dlog("hostlink: the host was lost in our transmission: the port starts again");
+			tx_reattaches++;
+			port->reattach();
+		}
 #if CONFIG_NET_PPP
 		ppp_switch_now(now);
 		if (ppp_on && !ppp_running()) {

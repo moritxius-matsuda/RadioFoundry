@@ -65,6 +65,9 @@ void k5sms_build(uint8_t *pkt, uint8_t type, uint8_t id, const char *to, const c
 size_t k5sms_digits(const uint8_t *pkt, char *out);
 // Received nibbles back into a packet; false when the count is wrong or the magic or CRC don't match
 bool k5sms_unpack(const uint8_t *nib, size_t n, uint8_t *pkt);
+// A packet one DTMF digit off: one lost, one counted twice or one heard wrong. Tries every such change until magic
+// and CRC agree (at most about 2300 CRCs); false when none does
+bool k5sms_repair(const uint8_t *nib, size_t n, uint8_t *pkt);
 // A digit's nibble, -1 for anything else
 int k5sms_nibble(char digit);
 // A padded callsign field back into text; false when it holds anything but A-Z, 0-9 and '/'
@@ -95,6 +98,7 @@ typedef struct {
 	uint8_t tries;
 	char to[K5SMS_CALL_LEN + 1];
 	uint32_t rx_packets, rx_bad, rx_msgs, tx_packets;
+	uint32_t rx_fixed;	// DTMF packets taken after k5sms_repair
 	uint32_t rx_fsk;	// good packets that came as FSK
 	uint8_t fsk_variant;	// the K5FSK_V_* of the last, K5SMS_FSK_NONE = none yet
 } k5sms_view_t;
