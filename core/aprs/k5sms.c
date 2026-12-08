@@ -247,8 +247,9 @@ static struct {
 	uint8_t nib[K5SMS_DIGITS_MAX];
 	uint16_t nn;
 	k5fsk_rx_t fsk;
-	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: the setting, then what we last heard
-	bool fsk_flip;		// we send FSK with the setting's polarity the other way round
+	uint8_t fsk_order;	// K5FSK_V_LOWFIRST / LSBFIRST we send with: what we last heard, else the one the tries reached
+	bool fsk_heard;		// fsk_order came from a frame we heard
+	bool fsk_flip;		// we send FSK inverted (K5FSK_V_INVERT)
 	bool fsk_sure;		// an FSK packet of ours got its ACK: the polarity in use is right
 	bool sent_fsk;		// our last try went out as FSK
 	bool fsk_hold;		// a frame is coming in: we keep quiet until fsk_until at most
@@ -269,10 +270,6 @@ void k5sms_init(k5sms_inbox_fn inbox)
 
 void k5sms_set_opts(uint8_t opts)
 {
-	if ((opts & K5SMS_OPT_FSKORDER) != (k.opts & K5SMS_OPT_FSKORDER) || k.v.fsk_variant == K5SMS_FSK_NONE)
-		k.fsk_order = (uint8_t)((opts & K5SMS_OPT_FSKORDER) >> 6);
-	if ((opts & K5SMS_OPT_FSKINV) != (k.opts & K5SMS_OPT_FSKINV))
-		k.fsk_flip = k.fsk_sure = false;	// a new polarity setting starts over
 	k.opts = opts;
 }
 
@@ -436,9 +433,13 @@ void k5sms_tick(const char *me, uint32_t now_ms)
 	if (k.out_active && k.wait_ack && now_ms - k.sent_ms >= K5SMS_ACK_WAIT_MS) {
 		k.wait_ack = false;
 		// No answer to FSK: the other chip may hear our deviation the wrong way round (the polarity of what we hear
-		// says nothing about it). Until one gets through, every try that went unanswered turns it over
-		if (k.sent_fsk && !k.fsk_sure)
+		// says nothing about it), or, before we heard one, take its words in another byte or bit order. Until one
+		// gets through, every try that went unanswered turns the polarity over, and every second one the order
+		if (k.sent_fsk && !k.fsk_sure) {
 			k.fsk_flip = !k.fsk_flip;
+			if (!k.fsk_flip && !k.fsk_heard)
+				k.fsk_order = (uint8_t)((k.fsk_order + 1u) & (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));
+		}
 		if (k.out_tries < K5SMS_TRIES) {
 			k.next_ms = now_ms;	// again
 			if (!k.out_digi)
@@ -707,7 +708,11 @@ static bool on_fsk(const uint8_t *p, uint8_t variant, void *ctx)
 	if (p[0] != (K5SMS_MAGIC & 0xFFu) || p[1] != (K5SMS_MAGIC >> 8) || k5sms_crc(p, K5SMS_DATA) != crc)
 		return false;	// a false sync in noise, or a lane that sampled badly: another lane may have it
 	k.v.rx_fsk++;
-	k.fsk_order = (uint8_t)(variant & (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));
+	uint8_t order = (uint8_t)(variant & (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));
+	if (order != k.fsk_order)
+		k.fsk_sure = false;	// a polarity found with another order means nothing now
+	k.fsk_order = order;
+	k.fsk_heard = true;
 	k.v.fsk_variant = variant;
 	k.v.rx_packets++;
 	packet_in(p, now_ms);
@@ -786,13 +791,12 @@ size_t k5sms_tx_take(char *out, uint32_t now_ms)
 
 bool k5sms_fsk(void)
 {
-	return (k.opts & K5SMS_OPT_FSK) != 0;
+	return (k.opts & K5SMS_OPT_DTMF) == 0;
 }
 
 uint8_t k5sms_fsk_variant(void)
 {
-	bool inv = ((k.opts & K5SMS_OPT_FSKINV) != 0) != k.fsk_flip;
-	return (uint8_t)(k.fsk_order | (inv ? K5FSK_V_INVERT : 0u));
+	return (uint8_t)(k.fsk_order | (k.fsk_flip ? K5FSK_V_INVERT : 0u));
 }
 
 size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms)

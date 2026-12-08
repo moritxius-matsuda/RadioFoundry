@@ -46,9 +46,7 @@
 #define K5SMS_OPT_SPEED		0x03u	// DTMF speed: 0 normal 70/60 ms, 1 fast 50/40 ms, 2 slow 100/100 ms
 #define K5SMS_OPT_DIGI		0x04u	// pass PATH packets on that name us as the next digipeater
 #define K5SMS_OPT_OTHERS	0x08u	// show messages for other stations too (">CALL text")
-#define K5SMS_OPT_FSK		0x10u	// send as FSK (k5fsk.h) instead of DTMF; both are always received
-#define K5SMS_OPT_FSKINV	0x20u	// FSK sent with the deviation the other way round
-#define K5SMS_OPT_FSKORDER	0xC0u	// FSK byte / bit order to start with (K5FSK_V_LOWFIRST / LSBFIRST, << 6)
+#define K5SMS_OPT_DTMF		0x10u	// send as DTMF instead of mallu FSK (k5fsk.h); both are always received
 #define K5SMS_FSK_NONE		0xFFu
 
 enum {
@@ -133,7 +131,7 @@ size_t k5sms_tx_take(char *out, uint32_t now_ms);
 // The same as an FSK frame (k5fsk.h): K5FSK_FRAME_BYTES into frame, returns the chips (K5FSK_CHIPS) or 0. The core
 // sends it at K5FSK_BAUD and reports with k5sms_tx_done
 size_t k5sms_tx_take_fsk(uint8_t *frame, uint32_t now_ms);
-// FSK is the form to send in (K5SMS_OPT_FSK); the K5FSK_V_* variant it goes out in
+// mallu FSK is the form to send in (not K5SMS_OPT_DTMF); the K5FSK_V_* variant it goes out in
 bool k5sms_fsk(void);
 uint8_t k5sms_fsk_variant(void);
 void k5sms_tx_done(bool sent, uint32_t now_ms);

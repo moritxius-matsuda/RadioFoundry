@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2026 The RadioFoundry Authors -->
 <!-- Copyright (c) 2026 DF5LC (mallu) -->
 
-# K5 SMS over DTMF
+# K5 SMS over DTMF and mallu FSK
 
-Short text messages in the DTMF form of the mallu handheld firmware. Code: `core/aprs/k5sms.c`, test:
+Short text messages of the mallu handheld firmware, as DTMF or mallu FSK. Code: `core/aprs/k5sms.c`, test:
 `tests/host/k5smsTest.c`. Built with `CONFIG_APRS_RX`.
 
 ## 1. Packet
@@ -58,10 +58,11 @@ parts of the answer received so far.
   handheld's tone generator feeds its modulator after the pre-emphasis, so the receiver's de-emphasis puts the column
   tone up to about 7 dB below the row tone; a 9 dB limit lost most digits of such a sender.
 
-### 2.1 FSK
+### 2.1 mallu FSK
 
-The second form, about 1.2 s per packet instead of 10 s. The handheld's mallu firmware sends it from its FSK chip
-in raw mode (Data Mode `FSK2`).
+The second form and the default, about 1.2 s per packet instead of 10 s. It is the one FSK form of every radio with
+the mallu firmware: the handheld sends it from its FSK chip in raw mode (Data Mode `MALLU FSK`). Every radio receives
+both forms whatever it sends.
 
 | Part | Content |
 |---|---|
@@ -77,9 +78,10 @@ frequencies an FM receiver's sub-audio high-pass and de-emphasis remove.
 The chip puts a 16-bit word on the air in an order and polarity that are not documented. The receiver tries all
 eight variants (bit 0 low byte first, bit 1 least significant bit first, bit 2 inverted) and keeps the byte and bit
 order of the last good packet for sending. The polarity can't be learned from what we hear (the receive filters can
-flip what it looks like): it starts from the setting, and a try of ours that went out as FSK and got no answer turns
-it over for the next one. The first ACK to an FSK packet of ours keeps the polarity in use from then on; a change of
-the setting starts over.
+flip what it looks like): it starts normal, and a try of ours that went out as FSK and got no answer turns it over
+for the next one. Until we heard a packet, every second unanswered try also moves to the next byte and bit order, so
+nine tries have sent all eight variants. The first ACK to an FSK packet of ours keeps the polarity in use from then
+on; a packet heard in another order starts the polarity over. Nothing of this is a setting.
 
 Receiver: the audio's baseline is taken off with a 30 Hz low-pass, zero crossings pull four chip clocks that sample
 0, 0.1, 0.2 and 0.3 chip later. A clock looks for 13 of 15 changes ahead of the sync, then the sync's 16 chip pairs
@@ -106,12 +108,12 @@ Sending: the FM carrier's offset is stepped by the deviation (2.4 kHz) for every
 
 ## 4. Radio
 
-- Settings > APRS: K5 SMS speed (Normal, Fast, Slow), K5 SMS digipeater, K5 SMS for others, K5 mode (DTMF, FSK),
-  FSK invert, FSK order (settings_t.k5_flags, K5SMS_OPT_*). FSK is sent only by a radio whose `hal_radio_t` has
-  `tx_fsk`; otherwise DTMF.
+- Settings > APRS: K5 SMS speed (Normal, Fast, Slow), K5 SMS digipeater, K5 SMS for others (settings_t.k5_flags,
+  K5SMS_OPT_*), data mode (mallu FSK, the default, or DTMF: settings_t.k5_dtmf, K5SMS_OPT_DTMF in the APRS
+  configuration). mallu FSK is sent only by a radio whose `hal_radio_t` has `tx_fsk`; otherwise DTMF.
 - Both forms are always received.
 - Receiving: Settings > APRS > Receive K5 SMS. A DTMF decoder (Goertzel, 12.5 ms blocks) runs on the FM receive
   audio of the channel in use. It keeps the receiver awake (no battery saving), as APRS receive does.
 - Messages appear in the APRS message list with message number `K5`. A reply goes back as a K5 SMS.
-- Composing: Messages > New APRS message > Send as: APRS or K5 SMS (DTMF).
+- Composing: Messages > New APRS message > Send as: APRS or K5 SMS (in the data mode set).
 - PTT or a user request stops a transmission; it is tried again 2 s later.

@@ -78,7 +78,7 @@ typedef struct {
 	uint8_t digi;		// aprs_digi_mode_t
 	bool mute;		// the speaker stays off on the APRS frequency in FM; decoding goes on, Monitor plays it
 	bool k5sms;		// listen for K5 SMS (DTMF, k5sms.h) on the FM channel in use; keeps the receiver awake
-	uint8_t k5_flags;	// K5SMS_OPT_* (k5sms.h): DTMF speed, digipeater, messages for others
+	uint8_t k5_flags;	// K5SMS_OPT_* (k5sms.h): DTMF speed, digipeater, messages for others, DTMF instead of mallu FSK
 } aprs_cfg_t;	// where our position comes from and its ambiguity: the position service's settings (position.h)
 
 void aprs_cfg_default(aprs_cfg_t *c);

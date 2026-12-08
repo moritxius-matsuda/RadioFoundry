@@ -543,7 +543,7 @@ static void test_fsk(void)
 	// The engine: a message as FSK reaches the inbox, and the order it came in is the one we send with
 	k5sms_init(inbox);
 	got = 0;
-	k5sms_set_opts(K5SMS_OPT_FSK);
+	k5sms_set_opts(0);
 	k5sms_tick("DF5LC", 1000);
 	k5sms_build(p, K5SMS_MSG, 9, "DF5LC", "OK8LC", "per FSK", 7);
 	static uint8_t frame[K5FSK_FRAME_BYTES];
@@ -556,7 +556,7 @@ static void test_fsk(void)
 	k5sms_view_t v;
 	k5sms_get_view(&v);
 	CHECK(v.rx_fsk == 1 && (v.fsk_variant & 3u) == 3u);
-	CHECK(k5sms_fsk_variant() == (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));	// our polarity is the setting's
+	CHECK(k5sms_fsk_variant() == (K5FSK_V_LOWFIRST | K5FSK_V_LSBFIRST));	// not inverted until a try goes unanswered
 	// the ack goes out as an FSK frame in that order and decodes
 	CHECK(k5sms_tx_pending(2000));
 	CHECK(k5sms_tx_take_fsk(frame, 2000) == K5FSK_CHIPS);
@@ -568,15 +568,15 @@ static void test_fsk(void)
 		k5fsk_rx_feed(&fsk_rx, &audio[i], n - i < 64 ? n - i : 64, fsk_packet, NULL);
 	CHECK(fsk_n == 1 && (fsk_var & 3u) == 3u && fsk_got[2] == K5SMS_ACK && fsk_got[3] == 9 &&
 	      memcmp(&fsk_got[4], "OK8LC  ", 7) == 0);
-	// FSKINV inverts what we send; a new order setting replaces the learned one
-	k5sms_set_opts(K5SMS_OPT_FSK | K5SMS_OPT_FSKINV | (2u << 6));
-	CHECK(k5sms_fsk() && k5sms_fsk_variant() == (K5FSK_V_LSBFIRST | K5FSK_V_INVERT));
-	k5sms_set_opts(0);
+	// mallu FSK is the default form, DTMF only when set
+	CHECK(k5sms_fsk());
+	k5sms_set_opts(K5SMS_OPT_DTMF);
 	CHECK(!k5sms_fsk());
+	k5sms_set_opts(0);
 
 	// Our polarity follows the answers: a try without an ACK turns it over, an ACK keeps it from then on
 	k5sms_init(inbox);
-	k5sms_set_opts(K5SMS_OPT_FSK);
+	k5sms_set_opts(0);
 	uint32_t t = 10000;
 	k5sms_tick("DF5LC", t);
 	CHECK(k5sms_send("OK8LC", "polarity"));
@@ -613,12 +613,24 @@ static void test_fsk(void)
 	k5sms_tx_done(true, t += 1000);
 	k5sms_tick("DF5LC", t += K5SMS_ACK_WAIT_MS);
 	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
-	// a new polarity setting starts over
-	k5sms_set_opts(K5SMS_OPT_FSK | K5SMS_OPT_FSKINV);
-	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) != 0u);
-	k5sms_set_opts(K5SMS_OPT_FSK);
-	CHECK((k5sms_fsk_variant() & K5FSK_V_INVERT) == 0u);
+
+	// Before we heard a frame, unanswered tries walk through all 8 variants: polarity, then the next order
+	k5sms_init(inbox);
 	k5sms_set_opts(0);
+	k5sms_tick("DF5LC", t += 1000);
+	bool seen[8] = { false };
+	for (int msg = 0; msg < 3; msg++) {
+		CHECK(k5sms_send("OK8LC", "walk"));
+		for (unsigned try = 0; try < K5SMS_TRIES; try++) {
+			k5sms_tick("DF5LC", t += 3000);
+			CHECK(k5sms_tx_pending(t) && k5sms_tx_take_fsk(frame, t) == K5FSK_CHIPS);
+			seen[k5sms_fsk_variant() & 7u] = true;
+			k5sms_tx_done(true, t += 1000);
+			k5sms_tick("DF5LC", t += K5SMS_ACK_WAIT_MS);
+		}
+	}
+	for (int i = 0; i < 8; i++)
+		CHECK(seen[i]);
 }
 
 int main(void)
